@@ -559,9 +559,14 @@ def _parse_variant_skeleton(press_type: str, value: Any, path: str) -> ActionVar
     if press_type not in {"short", "long"}:
         _fail("contract_mismatch", path, "unsupported press variant")
     data = _mapping(value, path, "contract_mismatch")
-    _reject_unknown(data, {"output_profile", "prompt_variables", "feedback_reason_ids"}, path, "contract_mismatch")
+    _reject_unknown(data, {"output_mode", "output_profile", "prompt_variables", "feedback_reason_ids"}, path, "contract_mismatch")
+    output_mode = (
+        _choice(data["output_mode"], {"popup", "popup_and_speech"}, f"{path}.output_mode")
+        if "output_mode" in data else None
+    )
     return ActionVariantSkeleton(
         press_type=cast(PressType, press_type),
+        output_mode=cast(OutputMode | None, output_mode),
         output_profile=(
             _text(data["output_profile"], f"{path}.output_profile", "contract_mismatch")
             if "output_profile" in data else None

@@ -426,9 +426,19 @@ class ResultOutputRuntimeModule:
             controller.set_speaking(False)
             return
         self._cancel_current_speech_projection()
-        text = selected_text if selected_text and selected_text.strip() else controller.snapshot.content
+        snapshot = controller.snapshot
+        selection = selected_text if selected_text and selected_text.strip() else None
+        index = snapshot.displayed_step_index
+        output_profile = None
+        if selection is None and snapshot.status is SessionStatus.COMPLETED and index >= 0:
+            output_profile = snapshot.steps[index].output_profile
         operation_id = requested_operation_id or uuid.uuid4().hex
-        job = self._speech_coordinator.create_text_job(operation_id=operation_id, workflow_id=session_id, text=text)
+        job = self._speech_coordinator.create_text_job(
+            operation_id=operation_id,
+            workflow_id=session_id,
+            text=selection or snapshot.content,
+            output_profile=output_profile,
+        )
         self._submit_popup_speech(job, controller)
 
     def _speak_accepted_result(self, command: SpeakAcceptedResult) -> None:
@@ -444,10 +454,12 @@ class ResultOutputRuntimeModule:
             or not snapshot.content.strip()
         ):
             return
+        step = snapshot.steps[index]
         job = self._speech_coordinator.try_create_text_job(
             operation_id=uuid.uuid4().hex,
             workflow_id=command.workflow_id,
-            text=snapshot.steps[index].result_text,
+            text=step.result_text,
+            output_profile=step.output_profile,
         )
         if job is not None:
             self._submit_popup_speech(job, controller)

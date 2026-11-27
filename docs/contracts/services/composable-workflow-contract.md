@@ -65,6 +65,9 @@ Entry Panel 明確選取 `popup_and_speech` Action，或直接按下該 Action �
 Workflow 接受結果後，`SpeakAcceptedResult` 以 Workflow ID 與 accepted step ID 交給
 output runtime。只有該 step 仍是目前顯示的完成結果，且朗讀資源可用時，才能建立獨立的
 speech operation，沿用 Popup 的停止及 media lane。畫面投影、追問和重新產生不授權朗讀。
+English Companion 短按結果使用 `english_learning_compact`，依序朗讀第一個非空行的
+英文詞語及第三個非空行的英文例句。未選取文字時，Popup 的朗讀按鈕使用同一順序。
+每段播放失敗可重試一次，整次朗讀共用同一個 operation identity。取消後停止重試與後續播放。
 
 ## Shortcut Sequence Seam
 

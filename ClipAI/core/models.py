@@ -514,6 +514,7 @@ class ActionVariant:
     prompt: str
     output_profile: str | None = None
     feedback_contract: ActionFeedbackContract | None = None
+    output_mode: OutputMode | None = None
 
 
 @dataclass(frozen=True)

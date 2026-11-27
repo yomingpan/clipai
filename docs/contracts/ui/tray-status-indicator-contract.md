@@ -14,7 +14,7 @@ Tray is a dumb, injected UI adapter. It renders `ApplicationStatus`, memory stat
 
 - Any active operation: processing orange.
 - Last operation succeeds: success green for two seconds, then readiness baseline.
-- Failure: error red for three seconds; if work remains, return to processing.
+- Failure: error red until a subsequent operation starts or succeeds. Starting a new operation or arming a shortcut sequence clears the old error and shows processing orange immediately.
 - Cancellation: no success flash.
 - Ready baseline: idle blue. Not-ready baseline: warning yellow.
 - Every accepted provider configuration projection synchronizes the baseline

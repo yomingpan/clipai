@@ -183,7 +183,7 @@ actions:
 - id: english_companion
   input_mode: selection_or_clipboard
   external_fallback: selection_or_clipboard
-  output_mode: popup
+  output_mode: popup_and_speech
   output_profile: english_learning_compact
   prompt_variables:
   - input
@@ -196,6 +196,7 @@ actions:
   - other
   press_variants:
     long:
+      output_mode: popup
       prompt_variables:
       - input
       output_profile: english_improvement

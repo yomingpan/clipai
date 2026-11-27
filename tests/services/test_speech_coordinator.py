@@ -4,6 +4,7 @@ from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest
 
 import pytest
 
+from ClipAI.core.errors import CancelledError, InputError
 from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
 
 
@@ -145,7 +146,8 @@ def test_new_job_cancels_old_job_without_old_completion_overwriting_new() -> Non
     coordinator, _clipboard, _selection, _speech, tracker = make_coordinator()
     old_job = coordinator.create_job(clipboard_only=False)
     new_job = coordinator.create_job(clipboard_only=False)
-    old_job.run()
+    with pytest.raises(CancelledError):
+        old_job.run()
     new_job.run()
     assert old_job.operation_id != new_job.operation_id
     assert tracker.calls == []
@@ -178,7 +180,8 @@ def test_cancelled_global_job_never_probes_selection_or_reads_clipboard() -> Non
     coordinator, clipboard, selection, speech, _tracker = make_coordinator()
     job = coordinator.create_job(clipboard_only=False)
     coordinator.cancel_operation(job.operation_id)
-    job.run()
+    with pytest.raises(CancelledError):
+        job.run()
     assert selection.calls == clipboard.calls == 0
     assert speech.requests == []
 
@@ -197,12 +200,72 @@ def test_speech_speed_is_captured_when_worker_starts() -> None:
     assert speech.requests[0].rate_override == "+25%"
 
 
-def test_speech_error_marks_operation_failed() -> None:
-    coordinator, _clipboard, _selection, _speech, tracker = make_coordinator(speech=Speech(RuntimeError("tts failed")))
+def test_speech_error_is_propagated_after_one_retry_without_recapturing_input() -> None:
+    coordinator, _clipboard, selection, speech, tracker = make_coordinator(speech=Speech(RuntimeError("tts failed")))
     job = coordinator.create_job(clipboard_only=False)
     with pytest.raises(RuntimeError, match="tts failed"):
         job.run()
+    assert selection.calls == 1
+    assert [request.text for request in speech.requests] == ["selected", "selected"]
     assert tracker.calls == []
+
+
+@pytest.mark.parametrize("meaning", ["**開胃菜**", "前菜のことです。"])
+def test_learning_speech_retries_only_the_failed_segment(meaning) -> None:
+    class IntermittentSpeech(Speech):
+        def speak(self, request) -> None:
+            super().speak(request)
+            if len(self.requests) == 2:
+                raise RuntimeError("temporary playback failure")
+
+    coordinator, _, _, speech, _ = make_coordinator(speech=IntermittentSpeech())
+    job = coordinator.create_text_job(
+        operation_id="speech",
+        workflow_id="workflow",
+        text=f"**appetizer**\n{meaning}\n\nWe ordered an appetizer.\n記憶：先吃的小菜。",
+        output_profile="english_learning_compact",
+    )
+    job.run()
+
+    assert [request.text for request in speech.requests] == [
+        "appetizer", "We ordered an appetizer.", "We ordered an appetizer.",
+    ]
+    assert all(request.voice_override == "en-GB-TestVoice" for request in speech.requests)
+
+
+def test_cancel_during_learning_speech_prevents_retry_and_example() -> None:
+    class CancellingSpeech(Speech):
+        def speak(self, request) -> None:
+            super().speak(request)
+            coordinator.cancel_operation("speech")
+            raise RuntimeError("playback was interrupted")
+
+    coordinator, _, _, speech, _ = make_coordinator(speech=CancellingSpeech())
+    job = coordinator.create_text_job(
+        operation_id="speech",
+        workflow_id="workflow",
+        text="appetizer\n開胃菜\nWe ordered an appetizer.",
+        output_profile="english_learning_compact",
+    )
+    with pytest.raises(CancelledError):
+        job.run()
+
+    assert [request.text for request in speech.requests] == ["appetizer"]
+    assert coordinator.current_identity is None
+
+
+def test_learning_speech_does_not_play_a_localized_explanation_in_place_of_an_example() -> None:
+    coordinator, _, _, speech, _ = make_coordinator()
+    job = coordinator.create_text_job(
+        operation_id="speech",
+        workflow_id="workflow",
+        text="appetizer\n開胃菜\n點餐時可以用。",
+        output_profile="english_learning_compact",
+    )
+
+    with pytest.raises(InputError):
+        job.run()
+    assert speech.requests == []
 
 
 def test_cancel_by_old_operation_id_does_not_stop_new_speech() -> None:

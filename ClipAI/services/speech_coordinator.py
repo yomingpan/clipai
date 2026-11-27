@@ -5,6 +5,7 @@ from collections.abc import Callable
 import threading
 import uuid
 
+from ClipAI.core.errors import CancelledError
 from ClipAI.core.models import SpeechRequest
 from ClipAI.core.ports import ClipboardReader, OperationHandle, OperationTracker, SelectionReader, SpeechOutput
 from ClipAI.core.state import CancellationToken
@@ -80,14 +81,22 @@ class SpeechCoordinator:
             ),
         )
 
-    def create_text_job(self, *, operation_id: str, workflow_id: str, text: str) -> SpeechJob:
-        return self._create_job(operation_id=operation_id, workflow_id=workflow_id, text=text, track=False)
+    def create_text_job(
+        self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
+    ) -> SpeechJob:
+        return self._create_job(
+            operation_id=operation_id, workflow_id=workflow_id, text=text, track=False, output_profile=output_profile,
+        )
 
-    def try_create_text_job(self, *, operation_id: str, workflow_id: str, text: str) -> SpeechJob | None:
+    def try_create_text_job(
+        self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
+    ) -> SpeechJob | None:
         with self._lock:
             if self._current is not None:
                 return None
-            return self.create_text_job(operation_id=operation_id, workflow_id=workflow_id, text=text)
+            return self.create_text_job(
+                operation_id=operation_id, workflow_id=workflow_id, text=text, output_profile=output_profile,
+            )
 
     def create_result_job(
         self,
@@ -114,6 +123,7 @@ class SpeechCoordinator:
         track: bool,
         token: CancellationToken | None = None,
         resolve_text: Callable[[CancellationToken], str] | None = None,
+        output_profile: str | None = None,
     ) -> SpeechJob:
         token = token or CancellationToken()
         with self._lock:
@@ -124,20 +134,23 @@ class SpeechCoordinator:
         def run() -> None:
             try:
                 if token.is_cancelled:
-                    return
+                    raise CancelledError("speech was cancelled")
                 resolved = resolve_text(token) if resolve_text is not None else text
-                prepared = self._speech_text.prepare(resolved)
-                if prepared and not token.is_cancelled:
-                    request = SpeechRequest(
-                        prepared,
-                        self._voice_selector.select(prepared),
-                        token,
-                        rate_override=self._speech_rate(),
-                    )
-                    self._speech.speak(request)
+                if token.is_cancelled:
+                    raise CancelledError("speech was cancelled")
+                segments = self._speech_text.segments(resolved, output_profile)
+                rate = self._speech_rate() if segments else None
+                for segment in segments:
+                    request = SpeechRequest(segment, self._voice_selector.select(segment), token, rate_override=rate)
+                    self._speak_with_retry(request)
+                if token.is_cancelled:
+                    raise CancelledError("speech was cancelled")
                 if operation is not None:
-                    if not token.is_cancelled:
-                        operation.succeed()
+                    operation.succeed()
+            except CancelledError:
+                if operation is not None:
+                    operation.cancel()
+                raise
             except BaseException:
                 if operation is not None:
                     if not token.is_cancelled:
@@ -149,6 +162,21 @@ class SpeechCoordinator:
                         self._current = None
 
         return SpeechJob(operation_id, workflow_id, text, run)
+
+    def _speak_with_retry(self, request: SpeechRequest) -> None:
+        for attempt in range(2):
+            if request.cancellation.is_cancelled:
+                raise CancelledError("speech was cancelled")
+            try:
+                self._speech.speak(request)
+                return
+            except CancelledError:
+                raise
+            except Exception as error:
+                if request.cancellation.is_cancelled:
+                    raise CancelledError("speech was cancelled") from error
+                if attempt == 1:
+                    raise
 
     def is_active_for(self, workflow_id: str) -> bool:
         with self._lock:

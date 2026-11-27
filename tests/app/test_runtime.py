@@ -667,7 +667,7 @@ class PopupSpeech:
     def operation_for(self, workflow_id):
         return self.current[0] if self.current and self.current[1] == workflow_id else None
 
-    def create_text_job(self, *, operation_id, workflow_id, text):
+    def create_text_job(self, *, operation_id, workflow_id, text, output_profile=None):
         self.current = (operation_id, workflow_id)
 
         def run():
@@ -677,7 +677,7 @@ class PopupSpeech:
 
         return TextSpeechJob(operation_id, workflow_id, text, run)
 
-    def try_create_text_job(self, *, operation_id, workflow_id, text):
+    def try_create_text_job(self, *, operation_id, workflow_id, text, output_profile=None):
         if self.current is not None:
             return None
         return self.create_text_job(operation_id=operation_id, workflow_id=workflow_id, text=text)
@@ -2823,6 +2823,47 @@ def test_panel_audio_result_speaks_only_its_accepted_step() -> None:
     runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id))
     runtime.drain_commands()
     assert view.speech_coordinator.operation_for(workflow_id) == "newer-speech"
+
+
+def test_english_companion_plays_the_expression_then_the_example_from_the_accepted_step() -> None:
+    from unittest.mock import Mock
+
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
+
+    output = Mock()
+    output.speak.side_effect = [None, RuntimeError("temporary playback failure"), None]
+    speech = SpeechCoordinator(
+        clipboard=Mock(), selection_reader=Mock(), speech=output,
+        voice_selector=SpeechVoiceSelector("en-test"),
+    )
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech)
+    runtime._workflow_module._actions = load_config_bundle().actions
+    document = InputDocument("appetizer", "selection")
+    admission = runtime._workflow_module.start_action(
+        "english_companion", "short", admission_origin="entry_panel",
+        input_target=InputTarget("external_text", document),
+    )
+    controller = workflow(view, admission.workflow_id)
+    invocation_id = controller.snapshot.active_invocation_id
+    supervisor.work[invocation_id]()
+    invocation = view.execute_action.invocations[-1]
+    assert invocation.result_route == "popup_and_speech"
+    content = "appetizer\n**開胃菜**\nWe ordered an appetizer.\n記憶：先吃的小菜。"
+    controller.complete(invocation, view.execute_action.actions[-1], document, content, ("speaker",))
+    assert not output.speak.called
+
+    runtime.enqueue(SpeakAcceptedResult(admission.workflow_id, invocation_id))
+    runtime.drain_commands()
+    assert controller.snapshot.speaking
+    supervisor.work[speech.operation_for(admission.workflow_id)]()
+
+    assert [call.args[0].text for call in output.speak.call_args_list] == [
+        "appetizer", "We ordered an appetizer.", "We ordered an appetizer.",
+    ]
+    assert [result.state for result in view.output_results] == ["pending", "succeeded"]
+    assert controller.snapshot.content == content
+    assert not controller.snapshot.speaking
 
 
 def test_speech_runs_as_supervised_output_and_can_stop() -> None:

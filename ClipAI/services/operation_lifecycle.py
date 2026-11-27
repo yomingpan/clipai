@@ -79,13 +79,10 @@ class OperationLifecycleCoordinator:
         with self._lock:
             if operation_id in self._active:
                 raise ValueError(f"Operation is already active: {operation_id}")
-            if self._transient_status == "success":
-                self._cancel_reset_locked()
-            self._last_error = None
+            self._clear_feedback_locked()
             handle = _TrackedOperation(self, operation_id)
             self._active[operation_id] = (kind, handle)
-            if self._transient_status != "error":
-                self._indicator.set_status("processing")
+            self._indicator.set_status("processing")
             return handle
 
     def set_ready(self, ready: bool) -> None:
@@ -106,8 +103,8 @@ class OperationLifecycleCoordinator:
 
     def report_waiting(self) -> None:
         with self._lock:
-            if self._transient_status != "error":
-                self._indicator.set_status("processing")
+            self._clear_feedback_locked()
+            self._indicator.set_status("processing")
 
     def report_error(self, message: str, suggestion: str = "") -> None:
         with self._lock:
@@ -159,6 +156,10 @@ class OperationLifecycleCoordinator:
                 self._indicator.set_status(self._project_status())
 
         self._reset_call = self._schedule(delay, reset)
+
+    def _clear_feedback_locked(self) -> None:
+        self._cancel_reset_locked()
+        self._last_error = None
 
     def _cancel_reset_locked(self) -> None:
         self._generation += 1

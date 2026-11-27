@@ -37,7 +37,8 @@ def test_config_bundle_loads_typed_provider_and_action_settings() -> None:
     assert "不主動加例子" in bundle.app.system_prompt
     action = bundle.actions.get("english_companion")
     assert action.input_mode == "selection_or_clipboard"
-    assert action.output_mode == "popup"
+    assert bundle.actions.resolve("english_companion", "short").output_mode == "popup_and_speech"
+    assert bundle.actions.resolve("english_companion", "long").output_mode == "popup"
     assert action.stream is None
     assert action.temperature == 0.2
     assert action.output_profile == "english_learning_compact"

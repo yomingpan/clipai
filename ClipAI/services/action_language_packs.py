@@ -46,6 +46,7 @@ class ActionVariantSkeleton:
     output_profile: str | None = None
     prompt_variables: tuple[str, ...] = ("input",)
     feedback_reason_ids: tuple[str, ...] | None = None
+    output_mode: OutputMode | None = None
 
 
 @dataclass(frozen=True)
@@ -223,6 +224,7 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "press_type": variant.press_type,
                         "output_profile": variant.output_profile,
+                        **({"output_mode": variant.output_mode} if variant.output_mode is not None else {}),
                         "prompt_variables": list(variant.prompt_variables),
                         "feedback_reason_ids": _optional_list(
                             variant.feedback_reason_ids
@@ -429,6 +431,7 @@ def _compile_action(
             system_prompt=variant_text.system_prompt,
             prompt=variant_text.prompt,
             output_profile=variant.output_profile,
+            output_mode=variant.output_mode,
             feedback_contract=_compile_feedback(
                 variant_text.feedback,
                 variant.feedback_reason_ids,
