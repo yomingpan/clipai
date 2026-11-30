@@ -86,6 +86,20 @@ def make_coordinator(*, clipboard="clipboard", selection="selected", speech=None
     return coordinator, clipboard_reader, selection_reader, speech, tracker
 
 
+@pytest.mark.parametrize(("target", "expected"), [
+    ("pair", ["apple", "An apple fell."]),
+    ("word", ["apple"]),
+    ("example", ["An apple fell."]),
+    ("full", ["apple", "蘋果", "An apple fell."]),
+])
+def test_learning_card_speech_targets(target, expected):
+    coordinator, _, _, speech, _ = make_coordinator()
+    coordinator.create_text_job(operation_id="replay", workflow_id="card",
+                                text="apple\n蘋果\nAn apple fell.",
+                                output_profile="english_learning_compact", target=target).run()
+    assert [request.text for request in speech.requests] == expected
+
+
 def test_frozen_clipboard_does_not_override_selection_or_configured_voice() -> None:
     coordinator, clipboard, selection, speech, tracker = make_coordinator()
     job = coordinator.create_job(clipboard_only=False)
@@ -266,6 +280,26 @@ def test_learning_speech_does_not_play_a_localized_explanation_in_place_of_an_ex
     with pytest.raises(InputError):
         job.run()
     assert speech.requests == []
+
+
+def test_retime_replays_only_the_current_example_at_the_new_speed():
+    class SlowExample(Speech):
+        def speak(self, request):
+            super().speak(request)
+            if len(self.requests) == 2:
+                operation, remaining = coordinator.playback_position("card")
+                assert coordinator.cancel_operation(operation)
+                coordinator.create_text_job(operation_id="slow", workflow_id="card", text="",
+                                            remaining=remaining, rate_override="-25%").run()
+
+    coordinator, _, _, speech, _ = make_coordinator(speech=SlowExample())
+    with pytest.raises(CancelledError):
+        coordinator.create_text_job(operation_id="original", workflow_id="card",
+                                    text="apple\nAn apple fell.", output_profile="english_learning_compact").run()
+    assert [(r.text, r.rate_override) for r in speech.requests] == [
+        ("apple", "+0%"), ("An apple fell.", "+0%"), ("An apple fell.", "-25%"),
+    ]
+    assert coordinator.playback_position("card") is None
 
 
 def test_cancel_by_old_operation_id_does_not_stop_new_speech() -> None:

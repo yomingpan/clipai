@@ -92,6 +92,30 @@ def test_real_popup_action_row_supports_voice_visibility_and_keyboard_focus() ->
             assert copy.cget("state") == "normal"
             copy.event_generate("<Return>")
             assert copied == [True]
+            from ClipAI.core.models import SpeechSpeedState
+            surface.set_content_chunks([("apple\n蘋果\nAn apple fell.", "body")])
+            played = []
+            speeds = []
+            footer_widgets = surface.footer.grid_slaves()
+            surface.render_audio_controls(True, True, ("apple", "An apple fell."),
+                                          SpeechSpeedState("normal"), played.append, speeds.append)
+            assert surface.footer.grid_slaves() == footer_widgets
+            assert surface.audio_speed_button.cget("text") == "1×"
+            assert not surface.overflow_actions.winfo_manager()
+            surface.audio_speed_button.invoke()
+            assert surface.overflow_actions.winfo_manager() == "grid"
+            assert all(button.master is surface.overflow_actions for button in surface.audio_speeds.values())
+            surface.inline_audio["example"].invoke()
+            surface.audio_targets["pair"].invoke()
+            surface.audio_speeds["slow"].invoke()
+            assert not surface.overflow_actions.winfo_manager()
+            assert played == ["example", "pair"] and speeds == ["slow"]
+            surface.render_audio_controls(True, True, ("apple", "An apple fell."),
+                                          SpeechSpeedState("normal", learning_speed="slow"),
+                                          played.append, speeds.append)
+            assert surface.audio_speed_button.cget("text") == "0.75×"
+            assert not surface.overflow_actions.winfo_manager()
+            assert surface.semantic_content() == "apple\n蘋果\nAn apple fell."
             surface.pulse_standard_action_error("copy")
             assert copy.cget("text") == "!"
             assert copy.cget("border_width") == 2

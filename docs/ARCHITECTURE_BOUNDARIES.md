@@ -510,7 +510,7 @@ Prompt template 與可調整語意內容目前放在 `config/actions.yaml` 的 A
 - Legacy preference schema v1 migrates to disabled while preserving seen Action ids, and schema v2 loads without a Speech Speed override. Schema v3 persists subsequent explicit choices.
 - Reset clears only seen Action ids. It does not enable first-use hints or change any Recipe.
 - Missing Speech Speed preserves `config.yaml`'s `tts.rate`; the four known rates project as presets and any other legacy rate projects as Custom until the user explicitly selects a preset.
-- A speech request captures the current persisted speed when its worker starts. Later preference changes affect only subsequent speech and never mutate, stop, or restart active playback.
+- A speech request captures the current persisted speed when its worker starts. Tray preference changes affect subsequent speech. Explicit Popup speed commands may replace that Workflow's active speech operation from its current segment.
 
 ## Runtime ownership additions (ADR-0002 / ADR-0003)
 

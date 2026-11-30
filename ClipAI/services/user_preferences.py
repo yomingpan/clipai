@@ -25,6 +25,7 @@ class UserPreferencesWork:
     operation_id: str
     kind: PreferenceOperationKind
     enabled: bool | None = None
+    learning: bool = False
     speed: SpeechSpeed | None = None
     voice_language: VoiceLanguagePreference | None = None
     density: EntryPanelDensity | None = None
@@ -89,6 +90,11 @@ class UserPreferencesCoordinator:
         with self._lock:
             return self._inline_input_mode_projection()
 
+    def current_learning_rate(self) -> str:
+        with self._lock:
+            speed = self._preferences.learning_speed
+            return SPEECH_SPEED_RATES[speed] if speed else self.current_speech_rate()
+
     def current_speech_rate(self) -> str:
         with self._lock:
             speed = self._preferences.speech_speed
@@ -111,11 +117,11 @@ class UserPreferencesCoordinator:
     def begin_reset_guidance(self, operation_id: str) -> UserPreferencesUpdate:
         return self._begin(UserPreferencesWork(operation_id, "reset_guidance"))
 
-    def begin_set_speech_speed(self, speed: SpeechSpeed, operation_id: str) -> UserPreferencesUpdate:
+    def begin_set_speech_speed(self, speed: SpeechSpeed, operation_id: str, *, learning: bool = False) -> UserPreferencesUpdate:
         with self._lock:
-            if not self._speech_available or speed == self._selected_speech_speed():
+            if not self._speech_available or speed == (self._preferences.learning_speed if learning else self._selected_speech_speed()):
                 return self._update(ignored=True)
-        return self._begin(UserPreferencesWork(operation_id, "set_speech_speed", speed=speed))
+        return self._begin(UserPreferencesWork(operation_id, "set_speech_speed", speed=speed, learning=learning))
 
     def begin_set_voice_enabled(self, enabled: bool, operation_id: str) -> UserPreferencesUpdate:
         with self._lock:
@@ -173,7 +179,7 @@ class UserPreferencesCoordinator:
                 elif work.kind == "reset_guidance":
                     desired = replace(current, seen_action_ids=frozenset())
                 elif work.kind == "set_speech_speed" and work.speed is not None:
-                    desired = replace(current, speech_speed=work.speed)
+                    desired = replace(current, learning_speed=work.speed) if work.learning else replace(current, speech_speed=work.speed)
                 elif work.kind == "set_voice_enabled" and work.enabled is not None:
                     desired = replace(current, voice_input_enabled=work.enabled)
                 elif work.kind == "set_voice_language" and work.voice_language is not None:
@@ -231,7 +237,9 @@ class UserPreferencesCoordinator:
         pending_speed = self._pending.speed if self._pending is not None and self._pending.kind == "set_speech_speed" else None
         return SpeechSpeedState(
             selected_speed=self._selected_speech_speed(),
-            pending_speed=pending_speed,
+            learning_speed=self._preferences.learning_speed,
+            pending_learning_speed=pending_speed if self._pending and self._pending.learning else None,
+            pending_speed=pending_speed if self._pending and not self._pending.learning else None,
             update_pending=self._pending is not None,
             available=self._speech_available,
         )

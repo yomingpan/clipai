@@ -6,7 +6,7 @@ import threading
 import uuid
 
 from ClipAI.core.errors import CancelledError
-from ClipAI.core.models import SpeechRequest
+from ClipAI.core.models import SpeechRequest, SpeechTarget
 from ClipAI.core.ports import ClipboardReader, OperationHandle, OperationTracker, SelectionReader, SpeechOutput
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.speech_text import SpeechTextPreprocessor
@@ -51,6 +51,7 @@ class SpeechCoordinator:
         voice_selector: SpeechVoiceSelector,
         operation_tracker: OperationTracker | None = None,
         speech_text: SpeechTextPreprocessor | None = None,
+        learning_rate: Callable[[], str] | None = None,
         speech_rate: Callable[[], str] | None = None,
     ) -> None:
         self._clipboard = clipboard
@@ -60,6 +61,9 @@ class SpeechCoordinator:
         self._operation_tracker = operation_tracker
         self._speech_text = speech_text or SpeechTextPreprocessor()
         self._speech_rate = speech_rate or (lambda: "+0%")
+        self._learning_rate = learning_rate or self._speech_rate
+        self._segments: tuple[str, ...] = ()
+        self._segment_index = 0
         self._lock = threading.RLock()
         self._current: tuple[str, str, CancellationToken, OperationHandle | None] | None = None
 
@@ -83,9 +87,11 @@ class SpeechCoordinator:
 
     def create_text_job(
         self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
+        target: SpeechTarget = "default", remaining: tuple[str, ...] = (), rate_override: str | None = None,
     ) -> SpeechJob:
         return self._create_job(
             operation_id=operation_id, workflow_id=workflow_id, text=text, track=False, output_profile=output_profile,
+            target=target, remaining=remaining, rate_override=rate_override, popup=True,
         )
 
     def try_create_text_job(
@@ -122,6 +128,8 @@ class SpeechCoordinator:
         text: str,
         track: bool,
         token: CancellationToken | None = None,
+        target: SpeechTarget = "default", remaining: tuple[str, ...] = (), rate_override: str | None = None,
+        popup: bool = False,
         resolve_text: Callable[[CancellationToken], str] | None = None,
         output_profile: str | None = None,
     ) -> SpeechJob:
@@ -129,6 +137,8 @@ class SpeechCoordinator:
         with self._lock:
             self.cancel_current()
             operation = self._operation_tracker.start(operation_id, "tts") if track and self._operation_tracker else None
+            self._segments = remaining
+            self._segment_index = 0
             self._current = (operation_id, workflow_id, token, operation)
 
         def run() -> None:
@@ -138,9 +148,19 @@ class SpeechCoordinator:
                 resolved = resolve_text(token) if resolve_text is not None else text
                 if token.is_cancelled:
                     raise CancelledError("speech was cancelled")
-                segments = self._speech_text.segments(resolved, output_profile)
-                rate = self._speech_rate() if segments else None
-                for segment in segments:
+                segments = remaining or self._speech_text.segments(resolved, None if target == "full" else output_profile)
+                if not remaining and target in {"word", "example"}:
+                    segments = (segments[0 if target == "word" else 1],)
+                if popup and not remaining and (target == "full" or output_profile != "english_learning_compact"):
+                    segments = self._speech_text.sentences(segments)
+                rate_source = self._learning_rate if output_profile == "english_learning_compact" else self._speech_rate
+                rate = rate_override or (rate_source() if segments else None)
+                for index, segment in enumerate(segments):
+                    with self._lock:
+                        if token.is_cancelled:
+                            raise CancelledError("speech was cancelled")
+                        self._segments = segments
+                        self._segment_index = index
                     request = SpeechRequest(segment, self._voice_selector.select(segment), token, rate_override=rate)
                     self._speak_with_retry(request)
                 if token.is_cancelled:
@@ -160,6 +180,7 @@ class SpeechCoordinator:
                 with self._lock:
                     if self._current is not None and self._current[2] is token:
                         self._current = None
+                        self._segments = ()
 
         return SpeechJob(operation_id, workflow_id, text, run)
 
@@ -177,6 +198,12 @@ class SpeechCoordinator:
                     raise CancelledError("speech was cancelled") from error
                 if attempt == 1:
                     raise
+
+    def playback_position(self, workflow_id: str) -> tuple[str, tuple[str, ...]] | None:
+        with self._lock:
+            if self._current and self._current[1] == workflow_id and self._segments:
+                return self._current[0], self._segments[self._segment_index:]
+            return None
 
     def is_active_for(self, workflow_id: str) -> bool:
         with self._lock:
@@ -217,6 +244,7 @@ class SpeechCoordinator:
                 self._cancel_owned(current)
 
     def _cancel_owned(self, current: tuple[str, str, CancellationToken, OperationHandle | None]) -> None:
+        self._segments = ()
         _operation_id, _workflow_id, token, operation = current
         token.cancel()
         if operation is not None:

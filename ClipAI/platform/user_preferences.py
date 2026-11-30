@@ -71,7 +71,9 @@ class JsonUserPreferencesStore:
         hint_count = payload.get("entry_numeric_hint_count", 0) if schema_version in {9, 10} else 0
         if type(hint_count) is not int or not 0 <= hint_count <= 5:
             hint_count = 0
-        return UserPreferences(enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language), cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count)
+        learning = payload.get("learning_speed")
+        learning = learning if isinstance(learning, str) and learning in _SPEECH_SPEEDS else None
+        return UserPreferences(enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language), cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count, cast(SpeechSpeed | None, learning))
 
     def save(self, preferences: UserPreferences) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +87,8 @@ class JsonUserPreferencesStore:
             "inline_input_mode": preferences.inline_input_mode,
             "entry_numeric_hint_count": preferences.entry_numeric_hint_count,
         }
+        if preferences.learning_speed is not None:
+            payload["learning_speed"] = preferences.learning_speed
         if preferences.speech_speed is not None:
             payload["speech_speed"] = preferences.speech_speed
         temporary_path: Path | None = None

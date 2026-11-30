@@ -7,7 +7,7 @@ candidates:
   - action_id: english_companion
     press_type: short
     label: English Companion
-    description: 理解英文用法、語境與常見表達。
+    description: 查英文詞語，開卡後朗讀單字與例句。
   - action_id: explain_like_friend
     press_type: short
     label: 朋友方式說明

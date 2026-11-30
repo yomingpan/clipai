@@ -16,4 +16,4 @@ resources:
     sha256: e7e998388587d17c7d0596249000a9a22f36aa01d0cbd8f0150bcf7923522b29
   entry_panel:
     path: entry_panel.yaml
-    sha256: 0c1e39023662c12a81f4c4cc9c7e8ba8e97895dbf572c56e57816bbf9585f0f1
+    sha256: 6b4d0ded7d2d3fada313ea9dc88d4d22243e572abbee7ba3c53d85802fe5d07b

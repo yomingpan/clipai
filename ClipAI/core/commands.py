@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Literal, TypeAlias
 
 from ClipAI.core.errors import ActionLanguagePackErrorCode, InlineRefinementFailureReason
-from ClipAI.core.models import EntryActionRef, EntryInputPreparationId, EntryPanelDensity, FeedbackOutcome, InputDocument, InterruptionScope, ModelCatalogConnection, ModifierHoldId, PasteOutcome, PasteTarget, PreparedInput, PressType, ProviderSettingsInput, ResultRoute, ShortcutPressId, ShortcutPressOutcome, SpeechSpeed
+from ClipAI.core.models import EntryActionRef, EntryInputPreparationId, EntryPanelDensity, FeedbackOutcome, InputDocument, InterruptionScope, ModelCatalogConnection, ModifierHoldId, PasteOutcome, PasteTarget, PreparedInput, PressType, ProviderSettingsInput, ResultRoute, ShortcutPressId, ShortcutPressOutcome, SpeechSpeed, SpeechTarget
 from ClipAI.core.models import ControlSurfaceRef, InlineInputMode, OutputOrigin
 from ClipAI.core.models import EntryInputPreparationPhase
 from ClipAI.core.managed_update import FailureCode
@@ -329,6 +329,8 @@ class ToggleSpeech:
     session_id: str
     text: str | None = None
     operation_id: str = ""
+    target: SpeechTarget = "default"
+    step_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -478,6 +480,9 @@ class GuidancePreferencesCompleted:
 class SetSpeechSpeed:
     speed: SpeechSpeed
     operation_id: str = ""
+    learning: bool = False
+    workflow_id: str = ""
+    step_id: str = ""
 
 
 @dataclass(frozen=True)

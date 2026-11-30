@@ -1391,6 +1391,60 @@ class BaseResultSurface:
             self.clipboard_choice_button.configure(state="disabled", text="正在接續…")
             self._clipboard_choice(model.input_recovery_id)
 
+    def render_audio_controls(self, available, learning, segments, state, play, speed) -> None:
+        if not available:
+            self.audio_speed_button.pack_forget()
+            for button in (*self.audio_targets.values(), *self.audio_speeds.values()):
+                button.pack_forget()
+            return
+        if getattr(self, "_last_model", None) is not None and not self._last_model.speaking:
+            self.set_action_tooltip("speaker", "朗讀選取文字或重聽單字與例句 (Ctrl+Q)" if learning else "朗讀選取文字或全文 (Ctrl+Q)")
+        textbox = self.content_text._textbox
+        inline_targets = set()
+        start = "1.0"
+        for target, segment in zip(("word", "example"), segments):
+            match = textbox.search(add_display_break_hints(segment), start, stopindex="end")
+            if not match:
+                continue
+            end = textbox.index(f"{match} lineend")
+            start = textbox.index(f"{end} +1c")
+            inline = self.inline_audio.get(target)
+            if inline is None or not inline.winfo_exists():
+                inline = tk.Button(textbox, text="聽單字" if target == "word" else "聽例句",
+                                   relief="flat", padx=4, pady=0)
+                textbox.configure(state="normal")
+                textbox.window_create(end, window=inline, padx=4)
+                textbox.configure(state="disabled")
+                self.inline_audio[target] = inline
+            inline.configure(command=lambda value=target: play(value))
+            inline_targets.add(target)
+        selected = (state.learning_speed if learning else None) or state.selected_speed
+        pending = state.pending_learning_speed if learning else state.pending_speed
+
+        speed_labels = {"slow": "0.75×", "normal": "1×", "fast": "1.25×", "super_fast": "1.5×"}
+        self.audio_speed_button.configure(text=speed_labels.get(pending or selected, "語速"))
+        self.audio_speed_button.pack(
+            side="left", after=self._action_buttons["speaker"], padx=(0, 5),
+        )
+
+        def choose_speed(value):
+            if self._descendant(self.dialog.root.focus_get(), self.overflow_actions):
+                self.audio_speed_button.focus_set()
+            self.collapse_overflow()
+            speed(value)
+
+        for value, button in self.audio_speeds.items():
+            button.configure(command=lambda choice=value: choose_speed(choice),
+                             fg_color="#69604B" if value == pending else "#325779" if value == selected else "transparent",
+                             state="disabled" if state.update_pending else "normal")
+            button.pack(side="left", padx=(0, 3))
+        for target, button in self.audio_targets.items():
+            if learning and target not in inline_targets and (segments or target == "full"):
+                button.configure(command=lambda value=target: play(value))
+                button.pack(side="left", padx=(0, 3))
+            else:
+                button.pack_forget()
+
     def render(self, model: PopupPresentationModel) -> None:
         """Render the content-free Popup model through field-group diffs."""
         previous = self._last_model
@@ -1602,6 +1656,26 @@ class BaseResultSurface:
         self._editable_content_changed: Callable[[str], None] | None = None
 
         self.footer = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
+        self.inline_audio = {}
+        self.audio_speed_button = self.add_action_slot(
+            "audio_speed", "1×", self.toggle_overflow, width=36,
+            tooltip="調整朗讀速度", icon=False,
+        )
+        self.audio_speed_button.pack_forget()
+        self.audio_speeds = {}
+        for value, label in (("slow", "慢速"), ("normal", "正常"), ("fast", "快速")):
+            button = self.add_action_slot(
+                f"audio_speed_{value}", label, None, width=32, overflow=True, icon=False,
+            )
+            button.pack_forget()
+            self.audio_speeds[value] = button
+        self.audio_targets = {}
+        for target, label in (("pair", "重聽單字與例句"), ("word", "聽單字"), ("example", "聽例句"), ("full", "朗讀全文")):
+            button = self.add_action_slot(
+                f"audio_{target}", label, None, width=40, overflow=True, icon=False,
+            )
+            button.pack_forget()
+            self.audio_targets[target] = button
         self.footer.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 2))
         self.footer.grid_columnconfigure(0, weight=1)
 

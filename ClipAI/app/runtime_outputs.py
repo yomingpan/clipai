@@ -9,7 +9,7 @@ import uuid
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
 from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure
-from ClipAI.core.models import InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
+from ClipAI.core.models import SpeechTarget, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
 from ClipAI.core.ports import DiagnosticsExporter, OperationTracker, OutputOperationPresenter, UserNotifier
 from ClipAI.core.state import SessionStatus
 from ClipAI.services.output_actions import OutputActions
@@ -87,7 +87,7 @@ class ResultOutputRuntimeModule:
         elif isinstance(command, ArchiveResult):
             self._archive(command)
         elif isinstance(command, ToggleSpeech):
-            self._toggle_speech(command.session_id, command.text, command.operation_id)
+            self._toggle_speech(command.session_id, command.text, command.operation_id, command.target, command.step_id)
         elif isinstance(command, SpeakAcceptedResult):
             self._speak_accepted_result(command)
         elif isinstance(command, SpeakSelectionOrClipboard):
@@ -413,11 +413,20 @@ class ResultOutputRuntimeModule:
             settles_itself=True,
         )
 
-    def _toggle_speech(self, session_id: str, selected_text: str | None, requested_operation_id: str) -> None:
+    def _toggle_speech(
+        self, session_id: str, selected_text: str | None, requested_operation_id: str,
+        target: SpeechTarget = "default", step_id: str = "",
+    ) -> None:
         controller = self._workflow_controller(session_id)
         if controller is None or not controller.snapshot.content or self._speech_coordinator is None:
             return
-        if controller.snapshot.speaking:
+        snapshot = controller.snapshot
+        index = snapshot.displayed_step_index
+        if step_id and (snapshot.status is not SessionStatus.COMPLETED or index < 0 or snapshot.steps[index].step_id != step_id):
+            return
+        if target in {"pair", "word", "example"} and (index < 0 or snapshot.steps[index].output_profile != "english_learning_compact"):
+            return
+        if controller.snapshot.speaking and target == "default":
             operation_id = self._speech_coordinator.operation_for(session_id)
             if operation_id is not None:
                 self._speech_coordinator.cancel_operation(operation_id)
@@ -438,6 +447,30 @@ class ResultOutputRuntimeModule:
             workflow_id=session_id,
             text=selection or snapshot.content,
             output_profile=output_profile,
+            target=target,
+        )
+        self._submit_popup_speech(job, controller)
+
+    def retime_popup(self, workflow_id: str, step_id: str, rate: str) -> None:
+        controller = self._workflow_controller(workflow_id)
+        if controller is None or self._speech_coordinator is None:
+            return
+        snapshot = controller.snapshot
+        index = snapshot.displayed_step_index
+        if snapshot.status is not SessionStatus.COMPLETED or index < 0 or snapshot.steps[index].step_id != step_id:
+            return
+        position = self._speech_coordinator.playback_position(workflow_id)
+        if position is None:
+            return
+        operation_id, remaining = position
+        if not self._cancel_current_speech_projection(expected_id=operation_id):
+            return
+        job = self._speech_coordinator.create_text_job(
+            operation_id=uuid.uuid4().hex,
+            workflow_id=workflow_id,
+            text=snapshot.content,
+            remaining=remaining,
+            rate_override=rate,
         )
         self._submit_popup_speech(job, controller)
 
@@ -516,11 +549,11 @@ class ResultOutputRuntimeModule:
         if current and controller is not None:
             controller.set_speaking(False)
 
-    def _cancel_current_speech_projection(self) -> bool:
+    def _cancel_current_speech_projection(self, expected_id: str | None = None) -> bool:
         if self._speech_coordinator is None:
             return False
         identity = self._speech_coordinator.current_identity
-        if identity is None:
+        if identity is None or (expected_id is not None and identity[0] != expected_id):
             return False
         operation_id, workflow_id = identity
         if not self._speech_coordinator.cancel_operation(operation_id):

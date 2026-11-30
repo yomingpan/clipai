@@ -43,6 +43,17 @@ def test_failed_entry_numeric_hint_save_does_not_consume_display_allowance():
     assert coordinator.entry_numeric_hint_available
 
 
+def test_learning_speed_survives_reload_separately_from_general_speed():
+    store = MemoryStore(UserPreferences(speech_speed="fast"))
+    coordinator = UserPreferencesCoordinator(store)
+    work = coordinator.begin_set_speech_speed("slow", "card-speed", learning=True).work
+    assert work is not None
+    assert coordinator.execute(work) == ""
+    restored = UserPreferencesCoordinator(store)
+    assert restored.current_learning_rate() == "-25%"
+    assert restored.current_speech_rate() == "+25%"
+
+
 def test_missing_speed_uses_normal_without_rewriting_preferences() -> None:
     store = MemoryStore()
     coordinator = UserPreferencesCoordinator(store, base_speech_rate="+0%")

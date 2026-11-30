@@ -7,7 +7,7 @@ candidates:
   - action_id: english_companion
     press_type: short
     label: English Companion
-    description: 英語の用法、文脈、よく使われる表現を理解します。
+    description: 英単語やフレーズを調べ、カードを開くと単語と例文を読み上げます。
   - action_id: explain_like_friend
     press_type: short
     label: 友人のように説明

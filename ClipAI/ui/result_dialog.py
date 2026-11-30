@@ -11,6 +11,8 @@ import webbrowser
 
 import customtkinter as ctk
 
+from ClipAI.core.commands import SetSpeechSpeed
+from ClipAI.core.models import SpeechSpeedState
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
 from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader
@@ -123,9 +125,11 @@ class ResultDialogPresenter:
         key_state_reader: KeyboardStateReader = lambda _token: None,
         focus_transition_diagnostics: bool = False,
         voice_projection: VoiceProjection | None = None,
+        speech_speed: SpeechSpeedState | None = None,
         application_version: str = "development",
         github_url: str = "https://github.com/yomingpan/clipai",
     ) -> None:
+        self._speech_speed = speech_speed
         self._root = ctk.CTk()
         self._root.withdraw()
         self._raster_resources = TkRasterResources(self._root)
@@ -198,6 +202,33 @@ class ResultDialogPresenter:
             follow_up_requested=view.surface.follow_up_visible,
             selection=selection,
         )
+
+    def set_speech_speed(self, state: SpeechSpeedState) -> None:
+        self._speech_speed = state
+        for view in self._views.values():
+            if view.last_snapshot is not None:
+                self._render_audio(view, view.last_snapshot, project_popup_presentation(view.last_snapshot))
+
+    def _render_audio(self, view, snapshot, model) -> None:
+        state = getattr(self, "_speech_speed", None)
+        if state is None:
+            return
+        index = snapshot.displayed_step_index
+        ready = snapshot.status is SessionStatus.COMPLETED and 0 <= index < len(snapshot.steps) and "speaker" in snapshot.available_actions
+        step = snapshot.steps[index] if ready else None
+        learning = model.learning_audio
+
+        def play(target):
+            operation_id = (uuid.uuid4().hex if view.speaking else
+                            self._popup_control(snapshot.session_id, view).begin_output("speech"))
+            if operation_id:
+                self._command_sink(ToggleSpeech(snapshot.session_id, None, operation_id, target, step.step_id))
+
+        def speed(value):
+            self._command_sink(SetSpeechSpeed(value, uuid.uuid4().hex, learning,
+                                              snapshot.session_id if view.speaking else "", step.step_id))
+
+        view.surface.render_audio_controls(ready and state.available, learning, model.pronunciation_segments, state, play, speed)
 
     def render(self, snapshot: SessionSnapshot) -> None:
         self._updates.put(snapshot)
@@ -762,6 +793,7 @@ class ResultDialogPresenter:
             )
         ):
             self._schedule_initial_focus(snapshot.session_id, view)
+        self._render_audio(view, snapshot, popup_model)
         view.last_snapshot = snapshot
         if show_preparing:
             applied = view.dialog.apply_external_output_visibility("visible_no_activate")

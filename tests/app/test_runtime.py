@@ -667,7 +667,7 @@ class PopupSpeech:
     def operation_for(self, workflow_id):
         return self.current[0] if self.current and self.current[1] == workflow_id else None
 
-    def create_text_job(self, *, operation_id, workflow_id, text, output_profile=None):
+    def create_text_job(self, *, operation_id, workflow_id, text, output_profile=None, target="default"):
         self.current = (operation_id, workflow_id)
 
         def run():
@@ -2837,7 +2837,8 @@ def test_english_companion_plays_the_expression_then_the_example_from_the_accept
         clipboard=Mock(), selection_reader=Mock(), speech=output,
         voice_selector=SpeechVoiceSelector("en-test"),
     )
-    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech)
+    preferences = UserPreferencesCoordinator(GuidanceStore(UserPreferences()))
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech, guidance_preferences=preferences)
     runtime._workflow_module._actions = load_config_bundle().actions
     document = InputDocument("appetizer", "selection")
     admission = runtime._workflow_module.start_action(
@@ -2863,6 +2864,24 @@ def test_english_companion_plays_the_expression_then_the_example_from_the_accept
     ]
     assert [result.state for result in view.output_results] == ["pending", "succeeded"]
     assert controller.snapshot.content == content
+    assert not controller.snapshot.speaking
+
+    def slow_down(request):
+        output.speak.side_effect = None
+        runtime.enqueue(SetSpeechSpeed("slow", "speed", True, admission.workflow_id, invocation_id))
+        runtime.drain_commands()
+
+    output.speak.side_effect = slow_down
+    runtime.enqueue(ToggleSpeech(admission.workflow_id, operation_id="example", target="example", step_id=invocation_id))
+    runtime.drain_commands()
+    supervisor.work["example"]()
+    replacement = speech.operation_for(admission.workflow_id)
+    assert replacement and replacement != "example"
+    assert controller.snapshot.speaking
+    supervisor.work[replacement]()
+    assert [(call.args[0].text, call.args[0].rate_override) for call in output.speak.call_args_list[-2:]] == [
+        ("We ordered an appetizer.", "+0%"), ("We ordered an appetizer.", "-25%"),
+    ]
     assert not controller.snapshot.speaking
 
 

@@ -44,6 +44,7 @@ class UserPreferencesRuntimeModule:
         enqueue: Callable[[object], None],
         user_preferences: UserPreferencesCoordinator | None = None,
         guidance_preferences_presenter: GuidancePreferencesPresenter | None = None,
+        popup_speed_presenter: SpeechSpeedPresenter | None = None,
         speech_speed_presenter: SpeechSpeedPresenter | None = None,
         inline_input_mode_presenter: InlineInputModePresenter | None = None,
         operation_tracker: OperationTracker | None = None,
@@ -53,18 +54,19 @@ class UserPreferencesRuntimeModule:
         self._enqueue = enqueue
         self._user_preferences = user_preferences
         self._guidance_preferences_presenter = guidance_preferences_presenter
+        self._popup_speed_presenter = popup_speed_presenter
         self._speech_speed_presenter = speech_speed_presenter
         self._inline_input_mode_presenter = inline_input_mode_presenter
         self._operation_tracker = operation_tracker
         self._notifier = notifier
 
-    def handle(self, command: UserPreferencesRuntimeCommand) -> None:
+    def handle(self, command: UserPreferencesRuntimeCommand) -> bool | None:
         if isinstance(command, SetFirstUseHintsEnabled):
             self._begin_preference("guidance_enabled", command.operation_id or uuid.uuid4().hex, enabled=command.enabled)
         elif isinstance(command, ResetFirstUseHints):
             self._begin_preference("guidance_reset", command.operation_id or uuid.uuid4().hex)
         elif isinstance(command, SetSpeechSpeed):
-            self._begin_preference("speech_speed", command.operation_id or uuid.uuid4().hex, speed=command.speed)
+            return self._begin_preference("speech_speed", command.operation_id or uuid.uuid4().hex, speed=command.speed, learning=command.learning)
         elif isinstance(command, SetEntryPanelDensity):
             self._begin_preference("entry_panel_density", command.operation_id or uuid.uuid4().hex, density=command.density)
         elif isinstance(command, SetInlineInputMode):
@@ -144,11 +146,12 @@ class UserPreferencesRuntimeModule:
         kind: str,
         operation_id: str,
         *,
+        learning: bool = False,
         enabled: bool = False,
         speed: SpeechSpeed | None = None,
         density: EntryPanelDensity | None = None,
         inline_input_mode: InlineInputMode | None = None,
-    ) -> None:
+    ) -> bool | None:
         if self._user_preferences is None:
             return
         if kind == "guidance_enabled":
@@ -156,7 +159,7 @@ class UserPreferencesRuntimeModule:
         elif kind == "guidance_reset":
             update = self._user_preferences.begin_reset_guidance(operation_id)
         elif speed is not None:
-            update = self._user_preferences.begin_set_speech_speed(speed, operation_id)
+            update = self._user_preferences.begin_set_speech_speed(speed, operation_id, learning=learning)
         elif density is not None:
             update = self._user_preferences.begin_set_entry_panel_density(density, operation_id)
         elif inline_input_mode is not None:
@@ -198,11 +201,15 @@ class UserPreferencesRuntimeModule:
             task_class="interactive",
         )
 
+        return True
+
     def _project_preferences(self, update: UserPreferencesUpdate) -> None:
         if update.ignored:
             return
         if self._guidance_preferences_presenter is not None:
             self._guidance_preferences_presenter.set_guidance_preferences(update.guidance)
+        if self._popup_speed_presenter is not None:
+            self._popup_speed_presenter.set_speech_speed(update.speech_speed)
         if self._speech_speed_presenter is not None:
             self._speech_speed_presenter.set_speech_speed(update.speech_speed)
         if self._inline_input_mode_presenter is not None:

@@ -181,6 +181,7 @@ def build_runtime(
     native_window_surface = WindowsNativeWindowSurface()
     native_window_surface.set_process_taskbar_identity("ClipAI.Desktop")
     view = ResultDialogPresenter(
+        speech_speed=user_preferences.speech_speed_state,
         display_metrics=WindowsDisplayMetricsReader(),
         layout_policy=PopupLayoutPolicy(),
         pointer_press_reader=WindowsPointerPressReader(),
@@ -242,6 +243,7 @@ def build_runtime(
             voice_selector=voice_selector,
             operation_tracker=operation_tracker,
             speech_rate=user_preferences.current_speech_rate,
+            learning_rate=user_preferences.current_learning_rate,
         )
         if speech is not None
         else None
@@ -368,6 +370,7 @@ def build_runtime(
         user_preferences=user_preferences,
         guidance_preferences_presenter=tray,
         speech_speed_presenter=tray,
+        popup_speed_presenter=view,
         inline_input_mode_presenter=tray,
         operation_tracker=operation_tracker,
         notifier=tray,

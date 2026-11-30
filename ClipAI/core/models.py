@@ -26,6 +26,7 @@ OutputMode = Literal["popup", "popup_and_speech"]
 ExternalFallback = Literal["selection_or_clipboard", "clipboard"]
 PersonalStyleMode = Literal["formal", "informal"]
 ResultRoute = OutputMode | Literal["speech"]
+SpeechTarget = Literal["default", "pair", "word", "example", "full"]
 SpeechSpeed = Literal["slow", "normal", "fast", "super_fast"]
 VoiceLanguagePreference = Literal["zh-TW", "en-US"]
 InlineInputMode = Literal["choice", "minimal"]
@@ -238,6 +239,8 @@ class SpeechSpeedState:
     pending_speed: SpeechSpeed | None = None
     update_pending: bool = False
     available: bool = True
+    learning_speed: SpeechSpeed | None = None
+    pending_learning_speed: SpeechSpeed | None = None
 
 
 @dataclass(frozen=True)
@@ -650,6 +653,7 @@ class UserPreferences:
     entry_panel_density: EntryPanelDensity = "detailed"
     inline_input_mode: InlineInputMode = "choice"
     entry_numeric_hint_count: int = 0
+    learning_speed: SpeechSpeed | None = None
 
 
 @dataclass(frozen=True)
