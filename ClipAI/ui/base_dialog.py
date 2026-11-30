@@ -1410,10 +1410,27 @@ class BaseResultSurface:
             start = textbox.index(f"{end} +1c")
             inline = self.inline_audio.get(target)
             if inline is None or not inline.winfo_exists():
-                inline = tk.Button(textbox, text="聽單字" if target == "word" else "聽例句",
-                                   relief="flat", padx=4, pady=0)
+                inline = _PopupActionButton(
+                    textbox,
+                    text=SPEAKER_ICON,
+                    width=22,
+                    height=20,
+                    corner_radius=5,
+                    bg_color=SURFACE_BG,
+                    fg_color="transparent",
+                    hover_color=POPUP_ACTION_HOVER_COLOR,
+                    text_color=POPUP_SOURCE_COLOR,
+                    font=ctk.CTkFont(family=ACTION_ICON_FONT_FAMILY, size=11),
+                )
+                tooltip = _Tooltip(
+                    inline, "聽單字" if target == "word" else "聽例句",
+                    self.dialog.lifecycle, show_on_focus=False,
+                )
+                tk.Misc.bind(inline, "<FocusIn>", tooltip._schedule, add="+")
+                tk.Misc.bind(inline, "<FocusOut>", tooltip._hide, add="+")
+                tk.Misc.bind(inline, "<Destroy>", tooltip._hide, add="+")
                 textbox.configure(state="normal")
-                textbox.window_create(end, window=inline, padx=4)
+                textbox.window_create(end, window=inline, padx=4, align="center")
                 textbox.configure(state="disabled")
                 self.inline_audio[target] = inline
             inline.configure(command=lambda value=target: play(value))

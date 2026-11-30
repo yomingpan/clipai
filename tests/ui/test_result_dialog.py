@@ -105,17 +105,26 @@ def test_real_popup_action_row_supports_voice_visibility_and_keyboard_focus() ->
             surface.audio_speed_button.invoke()
             assert surface.overflow_actions.winfo_manager() == "grid"
             assert all(button.master is surface.overflow_actions for button in surface.audio_speeds.values())
+            word_button = surface.inline_audio["word"]
+            assert word_button.cget("text") == surface._action_buttons["speaker"].cget("text")
+            assert word_button.cget("fg_color") == "transparent"
+            tk.Misc.focus_force(word_button)
+            root.update()
+            assert word_button.cget("border_width") == 2
+            word_button.event_generate("<Return>")
             surface.inline_audio["example"].invoke()
             surface.audio_targets["pair"].invoke()
             surface.audio_speeds["slow"].invoke()
             assert not surface.overflow_actions.winfo_manager()
-            assert played == ["example", "pair"] and speeds == ["slow"]
+            assert played == ["word", "example", "pair"] and speeds == ["slow"]
             surface.render_audio_controls(True, True, ("apple", "An apple fell."),
                                           SpeechSpeedState("normal", learning_speed="slow"),
                                           played.append, speeds.append)
             assert surface.audio_speed_button.cget("text") == "0.75×"
             assert not surface.overflow_actions.winfo_manager()
             assert surface.semantic_content() == "apple\n蘋果\nAn apple fell."
+            tk.Misc.focus_force(copy)
+            root.update()
             surface.pulse_standard_action_error("copy")
             assert copy.cget("text") == "!"
             assert copy.cget("border_width") == 2
