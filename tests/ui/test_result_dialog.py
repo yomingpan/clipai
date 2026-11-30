@@ -102,9 +102,15 @@ def test_real_popup_action_row_supports_voice_visibility_and_keyboard_focus() ->
             assert surface.footer.grid_slaves() == footer_widgets
             assert surface.audio_speed_button.cget("text") == "1×"
             assert not surface.overflow_actions.winfo_manager()
-            surface.audio_speed_button.invoke()
-            assert surface.overflow_actions.winfo_manager() == "grid"
-            assert all(button.master is surface.overflow_actions for button in surface.audio_speeds.values())
+            assert set(surface.audio_targets) == {"word", "example"}
+            for speed, label in (("fast", "1.25×"), ("super_fast", "1.5×"), ("slow", "0.75×"), ("normal", "1×")):
+                surface.audio_speed_button.invoke()
+                assert speeds[-1] == speed
+                surface.render_audio_controls(True, True, ("apple", "An apple fell."),
+                                              SpeechSpeedState("normal", learning_speed=speed),
+                                              played.append, speeds.append)
+                assert surface.audio_speed_button.cget("text") == label
+                assert not surface.overflow_actions.winfo_manager()
             word_button = surface.inline_audio["word"]
             assert word_button.cget("text") == surface._action_buttons["speaker"].cget("text")
             assert word_button.cget("fg_color") == "transparent"
@@ -113,15 +119,51 @@ def test_real_popup_action_row_supports_voice_visibility_and_keyboard_focus() ->
             assert word_button.cget("border_width") == 2
             word_button.event_generate("<Return>")
             surface.inline_audio["example"].invoke()
-            surface.audio_targets["pair"].invoke()
-            surface.audio_speeds["slow"].invoke()
-            assert not surface.overflow_actions.winfo_manager()
-            assert played == ["word", "example", "pair"] and speeds == ["slow"]
+            assert played == ["word", "example"]
+            assert speeds == ["fast", "super_fast", "slow", "normal"]
+            speed_button = surface.audio_speed_button
+            speed_canvas = speed_button._canvas
+            start_x = speed_button.winfo_rootx() + 10
+            start_y = speed_button.winfo_rooty() + 10
+            speed_tooltip = surface._action_tooltips["audio_speed"]
+            speed_tooltip._show()
+            assert speed_tooltip._window is not None
+            speed_canvas.event_generate("<ButtonPress-1>", x=10, y=10, rootx=start_x, rooty=start_y)
+            assert speed_tooltip._window is None
+            hold_elapsed = tk.BooleanVar(root)
+            root.after(400, lambda: hold_elapsed.set(True))
+            root.wait_variable(hold_elapsed)
+            root.update_idletasks()
+            assert speed_button._slider is not None
+            assert speed_button._slider.winfo_manager() == "place"
+            slider = speed_button._slider
+            assert [stop.cget("text") for stop in speed_button._stops] == ["0.75×", "1×", "1.25×", "1.5×"]
+            assert all(stop.winfo_ismapped() for stop in speed_button._stops)
+            assert slider.winfo_x() + slider.winfo_width() <= surface.root.winfo_width()
+            assert slider.winfo_width() <= sum(stop.winfo_width() for stop in speed_button._stops) + 24
+            speed_tooltip._show()
+            assert speed_tooltip._window is None
+            for index, stop in enumerate(speed_button._stops):
+                stop_x = stop.winfo_rootx() + stop.winfo_width() // 2
+                speed_canvas.event_generate("<B1-Motion>", rootx=stop_x, rooty=start_y)
+                assert speed_button._preview == index
+            assert speeds == ["fast", "super_fast", "slow", "normal"]
+            speed_canvas.event_generate("<ButtonRelease-1>", rootx=stop_x, rooty=start_y)
+            assert speeds[-1] == "super_fast" and len(speeds) == 5
+            assert speed_button._slider is None
+            speed_canvas.event_generate("<ButtonPress-1>", x=10, y=10, rootx=start_x, rooty=start_y)
+            speed_canvas.event_generate("<ButtonRelease-1>", x=10, y=10, rootx=start_x, rooty=start_y)
+            assert speeds[-1] == "fast" and len(speeds) == 6
             surface.render_audio_controls(True, True, ("apple", "An apple fell."),
-                                          SpeechSpeedState("normal", learning_speed="slow"),
+                                          SpeechSpeedState("normal", learning_speed="fast"),
                                           played.append, speeds.append)
-            assert surface.audio_speed_button.cget("text") == "0.75×"
-            assert not surface.overflow_actions.winfo_manager()
+            speed_canvas.event_generate("<ButtonPress-1>", x=10, y=10, rootx=start_x, rooty=start_y)
+            root.after(400, lambda: hold_elapsed.set(True))
+            root.wait_variable(hold_elapsed)
+            root.update_idletasks()
+            assert speed_button._preview == 2
+            speed_canvas.event_generate("<ButtonRelease-1>", rootx=start_x, rooty=start_y)
+            assert len(speeds) == 6
             assert surface.semantic_content() == "apple\n蘋果\nAn apple fell."
             tk.Misc.focus_force(copy)
             root.update()
