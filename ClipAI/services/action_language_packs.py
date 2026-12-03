@@ -46,6 +46,7 @@ class ActionVariantSkeleton:
     output_profile: str | None = None
     prompt_variables: tuple[str, ...] = ("input",)
     feedback_reason_ids: tuple[str, ...] | None = None
+    output_mode: OutputMode | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,8 @@ class OutputProfileSkeleton:
 class EntryPanelCandidateSkeleton:
     action_id: str
     press_type: PressType
+    long_action_id: str | None = None
+    long_press_type: PressType = "long"
 
     @property
     def identity(self) -> str:
@@ -221,6 +224,7 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "press_type": variant.press_type,
                         "output_profile": variant.output_profile,
+                        **({"output_mode": variant.output_mode} if variant.output_mode is not None else {}),
                         "prompt_variables": list(variant.prompt_variables),
                         "feedback_reason_ids": _optional_list(
                             variant.feedback_reason_ids
@@ -265,6 +269,8 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "action_id": candidate.action_id,
                         "press_type": candidate.press_type,
+                        "long_action_id": candidate.long_action_id,
+                        "long_press_type": candidate.long_press_type if candidate.long_action_id else None,
                     }
                     for candidate in category.flagship
                 ],
@@ -272,6 +278,8 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "action_id": candidate.action_id,
                         "press_type": candidate.press_type,
+                        "long_action_id": candidate.long_action_id,
+                        "long_press_type": candidate.long_press_type if candidate.long_action_id else None,
                     }
                     for candidate in category.advanced
                 ],
@@ -423,6 +431,7 @@ def _compile_action(
             system_prompt=variant_text.system_prompt,
             prompt=variant_text.prompt,
             output_profile=variant.output_profile,
+            output_mode=variant.output_mode,
             feedback_contract=_compile_feedback(
                 variant_text.feedback,
                 variant.feedback_reason_ids,
@@ -652,6 +661,12 @@ def _validate_skeleton(skeleton: FeatureSkeleton) -> None:
                 "contract_mismatch",
                 f"skeleton.entry_panel.candidates.{candidate.identity}",
                 "entry panel candidate references an unknown action",
+            )
+        if candidate.long_action_id is not None and candidate.long_action_id not in action_ids:
+            _fail(
+                "contract_mismatch",
+                f"skeleton.entry_panel.candidates.{candidate.identity}.long",
+                "entry panel long candidate references an unknown action",
             )
 
 

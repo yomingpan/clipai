@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ClipAI.core.errors import InputError
+from ClipAI.core.speech_text import SpeechTextPreprocessor
 from ClipAI.core.models import ActionFeedbackContract, FeedbackOperationState
 from ClipAI.core.state import SessionSnapshot, SessionStatus
 
@@ -29,6 +31,8 @@ class PopupPresentationModel:
     feedback: PopupFeedbackModel | None
     input_recovery_id: str | None = None
     clipboard_choice_available: bool = False
+    learning_audio: bool = False
+    pronunciation_segments: tuple[str, ...] = ()
 
 
 def project_popup_presentation(
@@ -56,11 +60,23 @@ def project_popup_presentation(
             snapshot.feedback_message,
         )
     enabled_actions = snapshot.available_actions
+    if snapshot.can_regenerate and "regenerate" not in enabled_actions:
+        enabled_actions = (*enabled_actions, "regenerate")
     if snapshot.status is SessionStatus.CONTEXT_QUESTION:
         enabled_actions = tuple(
             action for action in enabled_actions if action != "follow_up"
         )
+    learning = (displayed_step_id is not None and snapshot.status is SessionStatus.COMPLETED
+                and snapshot.steps[snapshot.displayed_step_index].output_profile == "english_learning_compact")
+    segments = ()
+    if learning:
+        try:
+            segments = SpeechTextPreprocessor().segments(snapshot.content, "english_learning_compact")
+        except InputError:
+            pass
     return PopupPresentationModel(
+        learning_audio=learning,
+        pronunciation_segments=segments,
         title=snapshot.title,
         model=snapshot.model,
         source_preview=_source_preview(snapshot),

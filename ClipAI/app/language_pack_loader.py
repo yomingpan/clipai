@@ -530,7 +530,7 @@ def _parse_action_skeleton(path: Path) -> tuple[ActionSkeleton, ...]:
             {"clipboard", "clipboard_image", "selection_or_clipboard"},
             f"{item_path}.input_mode",
         )
-        output_mode = _choice(data.get("output_mode", "popup"), {"popup"}, f"{item_path}.output_mode")
+        output_mode = _choice(data.get("output_mode", "popup"), {"popup", "popup_and_speech"}, f"{item_path}.output_mode")
         fallback = _choice(
             data.get("external_fallback", "selection_or_clipboard"),
             {"selection_or_clipboard", "clipboard"},
@@ -559,9 +559,14 @@ def _parse_variant_skeleton(press_type: str, value: Any, path: str) -> ActionVar
     if press_type not in {"short", "long"}:
         _fail("contract_mismatch", path, "unsupported press variant")
     data = _mapping(value, path, "contract_mismatch")
-    _reject_unknown(data, {"output_profile", "prompt_variables", "feedback_reason_ids"}, path, "contract_mismatch")
+    _reject_unknown(data, {"output_mode", "output_profile", "prompt_variables", "feedback_reason_ids"}, path, "contract_mismatch")
+    output_mode = (
+        _choice(data["output_mode"], {"popup", "popup_and_speech"}, f"{path}.output_mode")
+        if "output_mode" in data else None
+    )
     return ActionVariantSkeleton(
         press_type=cast(PressType, press_type),
+        output_mode=cast(OutputMode | None, output_mode),
         output_profile=(
             _text(data["output_profile"], f"{path}.output_profile", "contract_mismatch")
             if "output_profile" in data else None
@@ -583,7 +588,7 @@ def _parse_shortcut_skeleton(path: Path) -> tuple[ShortcutDefinition, ...]:
         _reject_unknown(data, {"id", "hotkey", "command", "action_id"}, item_path, "contract_mismatch")
         command = _choice(
             data.get("command"),
-            {"start_action", "open_contextual_question", "speak_selection_or_clipboard", "push_to_talk"},
+            {"start_action", "open_contextual_question", "speak_selection_or_clipboard", "push_to_talk", "inline_dictation"},
             f"{item_path}.command",
         )
         action_id = data.get("action_id")
@@ -691,7 +696,7 @@ def _parse_entry_panel_candidate_skeletons(
         data = _mapping(item, candidate_path, "contract_mismatch")
         _reject_unknown(
             data,
-            {"action_id", "press_type"},
+            {"action_id", "press_type", "long"},
             candidate_path,
             "contract_mismatch",
         )
@@ -700,6 +705,9 @@ def _parse_entry_panel_candidate_skeletons(
             {"short", "long"},
             f"{candidate_path}.press_type",
         )
+        long_data = _mapping(data.get("long"), f"{candidate_path}.long", "contract_mismatch") if data.get("long") is not None else {}
+        if long_data:
+            _reject_unknown(long_data, {"action_id", "press_type"}, f"{candidate_path}.long", "contract_mismatch")
         candidates.append(
             EntryPanelCandidateSkeleton(
                 action_id=_text(
@@ -708,6 +716,15 @@ def _parse_entry_panel_candidate_skeletons(
                     "contract_mismatch",
                 ),
                 press_type=cast(PressType, press_type),
+                long_action_id=(
+                    _text(long_data.get("action_id"), f"{candidate_path}.long.action_id", "contract_mismatch")
+                    if long_data else None
+                ),
+                long_press_type=cast(PressType, _choice(
+                    long_data.get("press_type", "long"),
+                    {"short", "long"},
+                    f"{candidate_path}.long.press_type",
+                )),
             )
         )
     return tuple(candidates)

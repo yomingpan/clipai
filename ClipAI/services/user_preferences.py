@@ -5,7 +5,7 @@ import logging
 import threading
 from typing import Literal
 
-from ClipAI.core.models import EntryPanelDensity, GuidancePreferences, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
+from ClipAI.core.models import EntryPanelDensity, GuidancePreferences, InlineInputMode, InlineInputModeState, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
 from ClipAI.core.ports import UserPreferencesStore
 
 logger = logging.getLogger("clipai.user_preferences")
@@ -17,7 +17,7 @@ SPEECH_SPEED_RATES: dict[SpeechSpeed, str] = {
     "super_fast": "+50%",
 }
 _SPEECH_SPEED_BY_RATE = {rate: speed for speed, rate in SPEECH_SPEED_RATES.items()}
-PreferenceOperationKind = Literal["set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density"]
+PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode"]
 
 
 @dataclass(frozen=True)
@@ -25,9 +25,11 @@ class UserPreferencesWork:
     operation_id: str
     kind: PreferenceOperationKind
     enabled: bool | None = None
+    learning: bool = False
     speed: SpeechSpeed | None = None
     voice_language: VoiceLanguagePreference | None = None
     density: EntryPanelDensity | None = None
+    inline_input_mode: InlineInputMode | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class UserPreferencesUpdate:
     guidance: GuidancePreferences
     speech_speed: SpeechSpeedState
     voice: VoicePreferencesState
+    inline_input_mode: InlineInputModeState
     work: UserPreferencesWork | None = None
     ignored: bool = False
     error: str = ""
@@ -77,10 +80,36 @@ class UserPreferencesCoordinator:
         with self._lock:
             return self._preferences.entry_panel_density
 
+    @property
+    def inline_input_mode(self) -> InlineInputMode:
+        with self._lock:
+            return self._preferences.inline_input_mode
+
+    @property
+    def inline_input_mode_state(self) -> InlineInputModeState:
+        with self._lock:
+            return self._inline_input_mode_projection()
+
+    def current_learning_rate(self) -> str:
+        with self._lock:
+            speed = self._preferences.learning_speed
+            return SPEECH_SPEED_RATES[speed] if speed else self.current_speech_rate()
+
     def current_speech_rate(self) -> str:
         with self._lock:
             speed = self._preferences.speech_speed
             return SPEECH_SPEED_RATES[speed] if speed is not None else self._base_speech_rate
+
+    @property
+    def entry_numeric_hint_available(self) -> bool:
+        with self._lock:
+            return self._preferences.entry_numeric_hint_count < 5
+
+    def begin_entry_numeric_hint(self, operation_id: str) -> UserPreferencesUpdate:
+        with self._lock:
+            if not self.entry_numeric_hint_available:
+                return self._update(ignored=True)
+            return self._begin(UserPreferencesWork(operation_id, "entry_numeric_hint"))
 
     def begin_set_guidance_enabled(self, enabled: bool, operation_id: str) -> UserPreferencesUpdate:
         return self._begin(UserPreferencesWork(operation_id, "set_guidance_enabled", enabled=enabled))
@@ -88,11 +117,11 @@ class UserPreferencesCoordinator:
     def begin_reset_guidance(self, operation_id: str) -> UserPreferencesUpdate:
         return self._begin(UserPreferencesWork(operation_id, "reset_guidance"))
 
-    def begin_set_speech_speed(self, speed: SpeechSpeed, operation_id: str) -> UserPreferencesUpdate:
+    def begin_set_speech_speed(self, speed: SpeechSpeed, operation_id: str, *, learning: bool = False) -> UserPreferencesUpdate:
         with self._lock:
-            if not self._speech_available or speed == self._selected_speech_speed():
+            if not self._speech_available or speed == (self._preferences.learning_speed if learning else self._selected_speech_speed()):
                 return self._update(ignored=True)
-        return self._begin(UserPreferencesWork(operation_id, "set_speech_speed", speed=speed))
+        return self._begin(UserPreferencesWork(operation_id, "set_speech_speed", speed=speed, learning=learning))
 
     def begin_set_voice_enabled(self, enabled: bool, operation_id: str) -> UserPreferencesUpdate:
         with self._lock:
@@ -122,6 +151,14 @@ class UserPreferencesCoordinator:
                 return self._update(ignored=True)
         return self._begin(UserPreferencesWork(operation_id, "set_entry_panel_density", density=density))
 
+    def begin_set_inline_input_mode(self, mode: InlineInputMode, operation_id: str) -> UserPreferencesUpdate:
+        if mode not in {"choice", "minimal"}:
+            return self._update(ignored=True)
+        with self._lock:
+            if mode == self._preferences.inline_input_mode:
+                return self._update(ignored=True)
+        return self._begin(UserPreferencesWork(operation_id, "set_inline_input_mode", inline_input_mode=mode))
+
     def _begin(self, work: UserPreferencesWork) -> UserPreferencesUpdate:
         with self._lock:
             if self._pending is not None:
@@ -135,18 +172,22 @@ class UserPreferencesCoordinator:
                 if self._pending != work:
                     return ""
                 current = self._preferences
-                if work.kind == "set_guidance_enabled":
+                if work.kind == "entry_numeric_hint":
+                    desired = replace(current, entry_numeric_hint_count=min(5, current.entry_numeric_hint_count + 1))
+                elif work.kind == "set_guidance_enabled":
                     desired = replace(current, first_use_hints_enabled=bool(work.enabled))
                 elif work.kind == "reset_guidance":
                     desired = replace(current, seen_action_ids=frozenset())
                 elif work.kind == "set_speech_speed" and work.speed is not None:
-                    desired = replace(current, speech_speed=work.speed)
+                    desired = replace(current, learning_speed=work.speed) if work.learning else replace(current, speech_speed=work.speed)
                 elif work.kind == "set_voice_enabled" and work.enabled is not None:
                     desired = replace(current, voice_input_enabled=work.enabled)
                 elif work.kind == "set_voice_language" and work.voice_language is not None:
                     desired = replace(current, voice_language=work.voice_language)
                 elif work.kind == "set_entry_panel_density" and work.density is not None:
                     desired = replace(current, entry_panel_density=work.density)
+                elif work.kind == "set_inline_input_mode" and work.inline_input_mode is not None:
+                    desired = replace(current, inline_input_mode=work.inline_input_mode)
                 else:
                     raise ValueError(f"unsupported user preference operation: {work.kind}")
                 self._store.save(desired)
@@ -155,6 +196,8 @@ class UserPreferencesCoordinator:
             logger.exception("Unable to persist user preferences")
             if work.kind == "set_speech_speed":
                 return "Could not save speech speed. The previous speed remains active."
+            if work.kind == "set_inline_input_mode":
+                return "Could not save Inline Dictation mode. The previous mode remains active."
             return "無法儲存使用引導設定，請再試一次。"
         return ""
 
@@ -194,7 +237,9 @@ class UserPreferencesCoordinator:
         pending_speed = self._pending.speed if self._pending is not None and self._pending.kind == "set_speech_speed" else None
         return SpeechSpeedState(
             selected_speed=self._selected_speech_speed(),
-            pending_speed=pending_speed,
+            learning_speed=self._preferences.learning_speed,
+            pending_learning_speed=pending_speed if self._pending and self._pending.learning else None,
+            pending_speed=pending_speed if self._pending and not self._pending.learning else None,
             update_pending=self._pending is not None,
             available=self._speech_available,
         )
@@ -204,6 +249,14 @@ class UserPreferencesCoordinator:
             self._preferences.voice_input_enabled,
             self._preferences.voice_language,
             update_pending=self._pending is not None and self._pending.kind in {"set_voice_enabled", "set_voice_language"},
+        )
+
+    def _inline_input_mode_projection(self) -> InlineInputModeState:
+        pending = self._pending
+        return InlineInputModeState(
+            self._preferences.inline_input_mode,
+            pending.inline_input_mode if pending is not None and pending.kind == "set_inline_input_mode" else None,
+            pending is not None and pending.kind == "set_inline_input_mode",
         )
 
     def _update(
@@ -217,6 +270,7 @@ class UserPreferencesCoordinator:
             self._guidance_projection(),
             self._speech_projection(),
             self._voice_projection(),
+            self._inline_input_mode_projection(),
             work=work,
             ignored=ignored,
             error=error,
