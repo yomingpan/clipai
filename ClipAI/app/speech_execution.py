@@ -17,11 +17,14 @@ class SupervisedSpeechResultSink:
         text: str,
         workflow_id: str,
         cancellation: CancellationToken,
+        *,
+        output_profile: str | None = None,
     ) -> None:
         job = self._coordinator.create_result_job(
             workflow_id=workflow_id,
             text=text,
             cancellation=cancellation,
+            output_profile=output_profile,
         )
         await self._supervisor.run(
             f"speech:{job.operation_id}",

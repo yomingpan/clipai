@@ -634,6 +634,7 @@ class WorkflowStep:
     model: str = ""
     action_language: ActionLanguageProvenance | None = None
     source_preview: str = ""
+    popup_speech_speed: SpeechSpeed | None = None
 
 
 @dataclass(frozen=True)

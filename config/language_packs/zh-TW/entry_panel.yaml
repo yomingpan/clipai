@@ -14,8 +14,8 @@ candidates:
     description: 用熟悉、直接的方式解釋內容。
   - action_id: reading_friction
     press_type: short
-    label: 讀懂這段英文
-    description: 找出造成閱讀卡頓的語句並說清楚。
+    label: 讀懂這段
+    description: 英文直接讀解；中文先翻成自然英文，再說清楚一個閱讀重點。
   - action_id: explain_chart
     press_type: short
     label: 讀懂圖表

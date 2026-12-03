@@ -2,7 +2,7 @@ schema_version: 1
 pack_id: ja-JP
 locale: ja-JP
 display_name: 日本語
-pack_version: 1.2.6
+pack_version: 1.2.7
 feature_contract_hash: sha256:2266002424a9d87ffaa8ac1c00400f309d85a4fefc0b89a77c29c762faa3d910
 resources:
   app:
@@ -10,10 +10,10 @@ resources:
     sha256: 5b600fdf340406155ef963062d496df72ec10ff26ff0d531cb2f7206cece087c
   actions:
     path: actions.yaml
-    sha256: 8bc0c34ff783697499bf62412688a3145605469d706cb72228328d3487f56288
+    sha256: 1e412897c5f461ab99d37a3a3f5d1c8af3336c2b7416124b7226a5de6888421a
   output_profiles:
     path: output_profiles.yaml
-    sha256: 33b796d91b739605fddd9846174a75951e5e4acef2eeee2f044cb1ed949d3316
+    sha256: 17d4a5d7a8b82b4a3e148c47be93f92340e378462ef822beca7e259231923ee9
   entry_panel:
     path: entry_panel.yaml
     sha256: 97d0d17b5a4b917506f04a578bcb265246bc1dc8ff055a4f218aae8b0f67d8fa

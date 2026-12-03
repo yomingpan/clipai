@@ -7,7 +7,7 @@ import logging
 import uuid
 
 from ClipAI.app.task_supervisor import TaskSupervisor
-from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
+from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
 from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure
 from ClipAI.core.models import SpeechTarget, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
 from ClipAI.core.ports import DiagnosticsExporter, OperationTracker, OutputOperationPresenter, UserNotifier
@@ -17,6 +17,7 @@ from ClipAI.services.output_operation import OutputOperationCoordinator, paste_o
 from ClipAI.services.paste_target import PasteTargetCoordinator
 from ClipAI.services.paste_operation import PasteOperationCoordinator
 from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechJob
+from ClipAI.services.user_preferences import SPEECH_SPEED_RATES
 from ClipAI.services.selection_feedback import selection_failure_guidance
 from ClipAI.services.workflow_controller import WorkflowController
 from ClipAI.services.user_control import UserControlCoordinator
@@ -24,7 +25,7 @@ from ClipAI.support.diagnostics import IncidentReporter
 
 logger = logging.getLogger("clipai.runtime.outputs")
 
-ResultOutputRuntimeCommand: TypeAlias = CopyResult | PasteResult | PasteOperationCompleted | InlineDictationCopyCompleted | ArchiveResult | ToggleSpeech | SpeakAcceptedResult | SpeakSelectionOrClipboard | ExportDiagnostics
+ResultOutputRuntimeCommand: TypeAlias = CopyResult | PasteResult | PasteOperationCompleted | InlineDictationCopyCompleted | ArchiveResult | ToggleSpeech | SetPopupSpeechSpeed | SpeakAcceptedResult | SpeakSelectionOrClipboard | ExportDiagnostics
 
 
 class ResultOutputRuntimeModule:
@@ -88,6 +89,10 @@ class ResultOutputRuntimeModule:
             self._archive(command)
         elif isinstance(command, ToggleSpeech):
             self._toggle_speech(command.session_id, command.text, command.operation_id, command.target, command.step_id)
+        elif isinstance(command, SetPopupSpeechSpeed):
+            controller = self._workflow_controller(command.workflow_id)
+            if controller is not None and controller.set_popup_speech_speed(command.step_id, command.speed):
+                self.retime_popup(command.workflow_id, command.step_id, SPEECH_SPEED_RATES[command.speed])
         elif isinstance(command, SpeakAcceptedResult):
             self._speak_accepted_result(command)
         elif isinstance(command, SpeakSelectionOrClipboard):
@@ -438,16 +443,17 @@ class ResultOutputRuntimeModule:
         snapshot = controller.snapshot
         selection = selected_text if selected_text and selected_text.strip() else None
         index = snapshot.displayed_step_index
-        output_profile = None
-        if selection is None and snapshot.status is SessionStatus.COMPLETED and index >= 0:
-            output_profile = snapshot.steps[index].output_profile
+        step = snapshot.steps[index] if snapshot.status is SessionStatus.COMPLETED and index >= 0 else None
+        output_profile = step.output_profile if step is not None else None
         operation_id = requested_operation_id or uuid.uuid4().hex
         job = self._speech_coordinator.create_text_job(
             operation_id=operation_id,
             workflow_id=session_id,
             text=selection or snapshot.content,
             output_profile=output_profile,
-            target=target,
+            target="full" if selection is not None else target,
+            step_id=step.step_id if step else None,
+            rate_override=SPEECH_SPEED_RATES[step.popup_speech_speed] if step and step.popup_speech_speed else None,
         )
         self._submit_popup_speech(job, controller)
 
@@ -459,7 +465,7 @@ class ResultOutputRuntimeModule:
         index = snapshot.displayed_step_index
         if snapshot.status is not SessionStatus.COMPLETED or index < 0 or snapshot.steps[index].step_id != step_id:
             return
-        position = self._speech_coordinator.playback_position(workflow_id)
+        position = self._speech_coordinator.playback_position(workflow_id, step_id=step_id)
         if position is None:
             return
         operation_id, remaining = position
@@ -471,6 +477,7 @@ class ResultOutputRuntimeModule:
             text=snapshot.content,
             remaining=remaining,
             rate_override=rate,
+            step_id=step_id,
         )
         self._submit_popup_speech(job, controller)
 
@@ -493,6 +500,8 @@ class ResultOutputRuntimeModule:
             workflow_id=command.workflow_id,
             text=step.result_text,
             output_profile=step.output_profile,
+            step_id=step.step_id,
+            rate_override=SPEECH_SPEED_RATES[step.popup_speech_speed] if step.popup_speech_speed else None,
         )
         if job is not None:
             self._submit_popup_speech(job, controller)

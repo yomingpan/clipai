@@ -272,6 +272,9 @@ def test_ctrl_alt_l_resolves_read_and_practice_as_distinct_friction_intents() ->
     assert "recompose the complete selection" in explain.system_prompt
     assert "Do not add a More Help invitation" in explain.system_prompt
     assert "return to the source text" in explain.prompt
+    assert "translate the complete selection into natural English first" in explain.system_prompt
+    assert "without asking for English input" in explain.prompt
+    assert "Selected text (English or Chinese):" in explain.prompt
 
     assert practice.name == "練習這段"
     assert practice.stream is False
@@ -280,10 +283,11 @@ def test_ctrl_alt_l_resolves_read_and_practice_as_distinct_friction_intents() ->
     assert "near-transfer sentence" in practice.prompt
     assert "same underlying reading relationship" in practice.prompt
     assert "Do not evaluate mastery" in practice.system_prompt
+    assert "natural English translation as the reading target" in practice.prompt
 
     assert explain.feedback_contract is not None
     assert practice.feedback_contract is not None
-    assert explain.feedback_contract.ai_help_label == "指出所選英文中最可能造成阻塞的一個關係，提供剛好足以回到原文的理解支援"
+    assert explain.feedback_contract.ai_help_label == "指出英文中最可能造成阻塞的一個關係；選取中文時，先翻成自然英文再帶你讀懂"
     assert explain.feedback_contract.ai_does_not_label == "不替你決定整篇哪裡重要，也不替你完成理解或判斷內容是否可信"
     assert practice.feedback_contract.ai_help_label == "保留你先讀的空間，提供一個未標記的近遷移句，並把單一提示留給真正卡住的時候"
     assert practice.feedback_contract.ai_does_not_label == "不預先揭露提示、不評分或宣稱你已學會，也不建立學習檔案"
@@ -293,13 +297,26 @@ def test_ctrl_alt_l_resolves_read_and_practice_as_distinct_friction_intents() ->
     practice_profile = bundle.output_profiles.get(practice.output_profile)
     assert explain_profile.presentation == "markdown_sections"
     assert explain_profile.required_markers == ("整句就是：",)
-    assert "at most one bold span" in explain_profile.instruction
+    assert "Markdown bold for exactly one focus span" in explain_profile.instruction
+    assert "the whole passage" in explain_profile.instruction
+    assert "or a full sentence" in explain_profile.instruction
+    assert "the same portion you recommend focusing on" in explain_profile.instruction
     assert "Do not add headings" in explain_profile.instruction
     assert practice_profile.presentation == "markdown_sections"
     assert practice_profile.required_markers == ("## 換一句", "[[SCROLL_BREAK]]", "卡住時再看：")
-    assert "Keep the selected source completely unmarked" in practice_profile.instruction
+    assert "complete natural English translation" in practice_profile.instruction
+    assert "Keep the learning target completely unmarked" in practice_profile.instruction
     assert "unseen near-transfer sentence" in practice_profile.instruction
     assert "Do not show an answer" in practice_profile.instruction
+
+    from ClipAI.services.prompt_builder import PromptBuilder
+
+    source = "專案期限不變，調整的是工作範圍。"
+    builder = PromptBuilder(bundle.app.system_prompt, bundle.output_profiles)
+    for action, profile in ((explain, explain_profile), (practice, practice_profile)):
+        request = builder.build(action, source, model="test-model", default_temperature=0.2)
+        assert request.messages[1].content.endswith(source)
+        assert profile.instruction in request.messages[0].content
     assert "exactly one minimal hint" in practice_profile.instruction
     assert "Do not add a More Help button" in practice_profile.instruction
     assert "按喇叭按鈕" in practice_profile.instruction

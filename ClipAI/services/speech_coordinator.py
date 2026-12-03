@@ -64,6 +64,7 @@ class SpeechCoordinator:
         self._learning_rate = learning_rate or self._speech_rate
         self._segments: tuple[str, ...] = ()
         self._segment_index = 0
+        self._popup_step_id: str | None = None
         self._lock = threading.RLock()
         self._current: tuple[str, str, CancellationToken, OperationHandle | None] | None = None
 
@@ -88,20 +89,23 @@ class SpeechCoordinator:
     def create_text_job(
         self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
         target: SpeechTarget = "default", remaining: tuple[str, ...] = (), rate_override: str | None = None,
+        step_id: str | None = None,
     ) -> SpeechJob:
         return self._create_job(
             operation_id=operation_id, workflow_id=workflow_id, text=text, track=False, output_profile=output_profile,
-            target=target, remaining=remaining, rate_override=rate_override, popup=True,
+            target=target, remaining=remaining, rate_override=rate_override, popup=True, step_id=step_id,
         )
 
     def try_create_text_job(
         self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
+        rate_override: str | None = None, step_id: str | None = None,
     ) -> SpeechJob | None:
         with self._lock:
             if self._current is not None:
                 return None
             return self.create_text_job(
                 operation_id=operation_id, workflow_id=workflow_id, text=text, output_profile=output_profile,
+                rate_override=rate_override, step_id=step_id,
             )
 
     def create_result_job(
@@ -110,6 +114,7 @@ class SpeechCoordinator:
         text: str,
         workflow_id: str,
         cancellation: CancellationToken,
+        output_profile: str | None = None,
     ) -> SpeechJob:
         operation_id = f"tts:sequence:{uuid.uuid4().hex}"
         return self._create_job(
@@ -118,6 +123,8 @@ class SpeechCoordinator:
             text=text,
             track=True,
             token=cancellation,
+            output_profile=output_profile,
+            target="full",
         )
 
     def _create_job(
@@ -132,6 +139,7 @@ class SpeechCoordinator:
         popup: bool = False,
         resolve_text: Callable[[CancellationToken], str] | None = None,
         output_profile: str | None = None,
+        step_id: str | None = None,
     ) -> SpeechJob:
         token = token or CancellationToken()
         with self._lock:
@@ -139,6 +147,7 @@ class SpeechCoordinator:
             operation = self._operation_tracker.start(operation_id, "tts") if track and self._operation_tracker else None
             self._segments = remaining
             self._segment_index = 0
+            self._popup_step_id = step_id
             self._current = (operation_id, workflow_id, token, operation)
 
         def run() -> None:
@@ -199,9 +208,14 @@ class SpeechCoordinator:
                 if attempt == 1:
                     raise
 
-    def playback_position(self, workflow_id: str) -> tuple[str, tuple[str, ...]] | None:
+    def playback_position(self, workflow_id: str, *, step_id: str | None = None) -> tuple[str, tuple[str, ...]] | None:
         with self._lock:
-            if self._current and self._current[1] == workflow_id and self._segments:
+            if (
+                self._current
+                and self._current[1] == workflow_id
+                and (step_id is None or self._popup_step_id == step_id)
+                and self._segments
+            ):
                 return self._current[0], self._segments[self._segment_index:]
             return None
 

@@ -13,6 +13,7 @@ import logging
 import queue
 
 from ClipAI.app.runtime_interruption import InterruptionRuntimeModule
+from ClipAI.core.commands import SetPopupSpeechSpeed
 from ClipAI.services.user_preferences import SPEECH_SPEED_RATES
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeCommand, ResultOutputRuntimeModule
 from ClipAI.app.runtime_entry_panel import EntryPanelRuntimeCommand, EntryPanelRuntimeModule
@@ -38,7 +39,7 @@ from ClipAI.services.user_control import UserControlCoordinator
 
 
 _WORKFLOW_COMMANDS = (StartAction, ExpireInputRecovery, UseWorkflowClipboard, OpenContextualQuestion, SubmitContextualQuestion, ContextualSourceCaptured, ContextualSourceCaptureFailed, CloseSession, CancelSession, TogglePin, FollowUp, RegenerateResult, RefineVoiceDraftInPlace, ActivateWorkflow, NavigateWorkflowBack, WorkflowInvocationFailed, HeadlessWorkflowFinished, WorkflowSnapshotReady, WorkflowAttentionCompleted, WorkflowStepAccepted)
-_OUTPUT_COMMANDS = (CopyResult, PasteResult, ArchiveResult, ToggleSpeech, SpeakAcceptedResult, SpeakSelectionOrClipboard, ExportDiagnostics)
+_OUTPUT_COMMANDS = (CopyResult, PasteResult, ArchiveResult, ToggleSpeech, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ExportDiagnostics)
 _PROVIDER_COMMANDS = (SelectProviderModel, SelectProvider, ReloadConfiguration, OpenProviderSettings, CloseProviderSettings, ValidateAndSaveProviderSettings, RefreshProviderModels, ProviderConfigurationResult)
 _ACTION_FEEDBACK_COMMANDS = (SubmitActionFeedback, ActionFeedbackCompleted)
 _USER_PREFERENCES_COMMANDS = (SetFirstUseHintsEnabled, ResetFirstUseHints, GuidancePreferencesCompleted, SetSpeechSpeed, SpeechSpeedPreferencesCompleted, SetEntryPanelDensity, EntryPanelDensityPreferencesCompleted, SetInlineInputMode, InlineInputModePreferencesCompleted)

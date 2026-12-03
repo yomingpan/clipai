@@ -5,7 +5,7 @@ import threading
 import uuid
 from dataclasses import replace
 
-from ClipAI.core.models import CLIPBOARD_IMAGE_LABEL, ActionInvocation, InputDocument, InputRecovery, InputTarget, PreparedInput, PresentationDocument, ResolvedAction, WorkflowStep
+from ClipAI.core.models import CLIPBOARD_IMAGE_LABEL, ActionInvocation, InputDocument, InputRecovery, InputTarget, PreparedInput, PresentationDocument, ResolvedAction, SpeechSpeed, WorkflowStep
 from ClipAI.core.ports import ResultPresenter
 from ClipAI.core.state import CancellationToken, SessionSnapshot, SessionStatus
 from ClipAI.core.voice import VoiceCaptureDestination, VoiceCaptureId, VoiceDraftTarget, VoiceFollowUpTarget, VoiceProjection
@@ -654,6 +654,24 @@ class WorkflowController:
             snapshot = self._snapshot
         self._presenter.render(snapshot)
         return snapshot
+
+    def set_popup_speech_speed(self, step_id: str, speed: SpeechSpeed) -> bool:
+        with self._lock:
+            snapshot = self._snapshot
+            index = snapshot.displayed_step_index
+            if snapshot.status is not SessionStatus.COMPLETED or not 0 <= index < len(snapshot.steps):
+                return False
+            step = snapshot.steps[index]
+            if (
+                step.step_id != step_id
+                or step.output_profile == "english_learning_compact"
+                or step.popup_speech_speed == speed
+            ):
+                return False
+            steps = snapshot.steps[:index] + (replace(step, popup_speech_speed=speed),) + snapshot.steps[index + 1:]
+            self._snapshot = snapshot = snapshot.evolve(steps=steps)
+        self._presenter.render(snapshot)
+        return True
 
     def set_speaking(self, speaking: bool) -> SessionSnapshot:
         with self._lock:

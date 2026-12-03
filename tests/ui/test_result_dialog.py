@@ -2361,3 +2361,43 @@ def test_recovery_expiry_is_guarded_by_focus_pin_and_identity(focused, pinned, s
     expiry = next(callback for delay, callback in jobs if delay == 15000)
     expiry()
     assert (ExpireInputRecovery("s1", "choice") in events) is expires
+
+
+@pytest.mark.integration
+def test_reading_focus_is_visibly_bold_in_real_popup(monkeypatch) -> None:
+    import tkinter.font as tkfont
+
+    import customtkinter as ctk
+
+    from ClipAI.services.result_processor import ResultProcessor
+    from ClipAI.ui.base_dialog import PRESENTATION_TAG_FONTS
+    from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
+    from ClipAI.ui.text_layout import strip_display_break_hints
+
+    root = ctk.CTk()
+    root.withdraw()
+    try:
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            # Bare Xvfb has no Microsoft JhengHei UI and can fall back to an
+            # unweighted bitmap font. Use the available X11 sans face here.
+            _, size, weight = PRESENTATION_TAG_FONTS["bold"]
+            monkeypatch.setitem(PRESENTATION_TAG_FONTS, "bold", ("Helvetica", size, weight))
+        host = PrimarySurfaceHost(root, PrimarySurfaceSpec(PopupBounds(20, 20, 400, 336)), None)
+        dialog = BaseDialog(
+            title="讀懂這段", width=400, height=336, master=root, show_on_create=False,
+            primary_surface_host=host, primary_surface_lease=host.acquire(),
+        )
+        try:
+            surface = BaseResultSurface(dialog)
+            text = "The deadline stayed the same. **What changed\nwas the scope.**\n\n整句就是：期限不變，範圍有變。"
+            result = ResultProcessor().process(text)
+            surface.set_presentation_document(result.document)
+            widget = surface.content_text._textbox
+            assert "**" not in widget.get("1.0", "end")
+            start, end = widget.tag_ranges("bold")
+            assert strip_display_break_hints(widget.get(start, end)) == "What changed\nwas the scope."
+            assert tkfont.Font(root=widget, font=widget.tag_cget("bold", "font")).actual("weight") == "bold"
+        finally:
+            dialog.close()
+    finally:
+        root.destroy()

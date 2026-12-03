@@ -667,7 +667,7 @@ class PopupSpeech:
     def operation_for(self, workflow_id):
         return self.current[0] if self.current and self.current[1] == workflow_id else None
 
-    def create_text_job(self, *, operation_id, workflow_id, text, output_profile=None, target="default"):
+    def create_text_job(self, *, operation_id, workflow_id, text, output_profile=None, target="default", rate_override=None, step_id=None):
         self.current = (operation_id, workflow_id)
 
         def run():
@@ -677,7 +677,7 @@ class PopupSpeech:
 
         return TextSpeechJob(operation_id, workflow_id, text, run)
 
-    def try_create_text_job(self, *, operation_id, workflow_id, text, output_profile=None):
+    def try_create_text_job(self, *, operation_id, workflow_id, text, output_profile=None, rate_override=None, step_id=None):
         if self.current is not None:
             return None
         return self.create_text_job(operation_id=operation_id, workflow_id=workflow_id, text=text)
@@ -2883,6 +2883,59 @@ def test_english_companion_plays_the_expression_then_the_example_from_the_accept
         ("We ordered an appetizer.", "+0%"), ("We ordered an appetizer.", "-25%"),
     ]
     assert not controller.snapshot.speaking
+
+
+def test_popup_speed_is_scoped_to_the_displayed_card_and_never_changes_global_selection() -> None:
+    from unittest.mock import Mock
+
+    from ClipAI.core.commands import SetPopupSpeechSpeed
+    from ClipAI.core.models import SelectionCaptureOutcome
+    from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
+
+    output = Mock()
+    selection = Mock()
+    selection.capture.return_value = SelectionCaptureOutcome("External selection", "selected")
+    preferences = UserPreferencesCoordinator(GuidanceStore(UserPreferences(speech_speed="fast")))
+    speech = SpeechCoordinator(
+        clipboard=Mock(), selection_reader=selection, speech=output,
+        voice_selector=SpeechVoiceSelector("en-test"), speech_rate=preferences.current_speech_rate,
+    )
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech, guidance_preferences=preferences)
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    first = WorkflowStep("first", "a", "Action", "input", "Card one", "plain_text")
+    second = WorkflowStep("second", "a", "Action", "input", "Card two", "plain_text")
+    controller._snapshot = controller.snapshot.evolve(
+        status=SessionStatus.COMPLETED, steps=(first, second),
+        displayed_step_index=0, content=first.result_text,
+    )
+
+    runtime.enqueue(SetPopupSpeechSpeed(workflow_id, "second", "super_fast"))  # stale/not displayed
+    runtime.enqueue(SetPopupSpeechSpeed(workflow_id, "first", "slow"))
+    runtime.drain_commands()
+    assert output.speak.call_count == 0
+    assert view.snapshots[-1].steps[0].popup_speech_speed == "slow"
+    assert controller.snapshot.steps[1].popup_speech_speed is None
+    assert preferences.current_speech_rate() == "+25%"
+
+    runtime.enqueue(ToggleSpeech(workflow_id, operation_id="first-card", step_id="first"))
+    runtime.drain_commands()
+    supervisor.work["first-card"]()
+
+    runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "speech", "short"))
+    runtime.drain_commands()
+    supervisor.work[next(reversed(supervisor.work))]()
+
+    controller._snapshot = controller.snapshot.evolve(displayed_step_index=1, content=second.result_text)
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, "second"))
+    runtime.drain_commands()
+    supervisor.work[speech.operation_for(workflow_id)]()
+
+    assert [(call.args[0].text, call.args[0].rate_override) for call in output.speak.call_args_list] == [
+        ("Card one", "-25%"), ("External selection", "+25%"), ("Card two", "+25%"),
+    ]
 
 
 def test_speech_runs_as_supervised_output_and_can_stop() -> None:

@@ -63,3 +63,25 @@ def test_partial_or_cross_segment_selection_uses_visible_text() -> None:
 
     assert project_selection_text(plan.selection_segments, 0, 4) == "**bold**"
     assert project_selection_text(plan.selection_segments, 1, 6) == "old t"
+
+
+def test_reading_focus_stays_bold_when_a_clause_wraps_in_provider_output() -> None:
+    from ClipAI.services.output_profiles import OutputProfileCatalog
+    from ClipAI.core.models import OutputProfile
+    from ClipAI.services.result_processor import ResultProcessor
+
+    raw = (
+        "The deadline stayed the same. **What changed\n"
+        "was the scope of the work.** The team kept the release date.\n\n"
+        "請留意讀懂整段最關鍵的是：範圍變了，期限沒變。\n"
+        "整句就是：期限不變，但工作範圍調整了。"
+    )
+    processor = ResultProcessor(OutputProfileCatalog([OutputProfile(
+        "reading_friction_explain", "", ("整句就是：",), "markdown_sections",
+    )]))
+    result = processor.process(raw, "reading_friction_explain")
+    assert result.text == raw
+    plan = build_popup_render_plan(result.document)
+    bold_text = "".join(step.text for step in plan.steps if step.kind == "text" and "bold" in step.tags)
+    assert bold_text == "What changed\nwas the scope of the work."
+    assert "**" not in "".join(step.text for step in plan.steps)

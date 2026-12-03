@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import queue
 import logging
 import threading
@@ -11,7 +11,7 @@ import webbrowser
 
 import customtkinter as ctk
 
-from ClipAI.core.commands import SetSpeechSpeed
+from ClipAI.core.commands import SetPopupSpeechSpeed, SetSpeechSpeed
 from ClipAI.core.models import SpeechSpeedState
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
@@ -225,9 +225,17 @@ class ResultDialogPresenter:
                 self._command_sink(ToggleSpeech(snapshot.session_id, None, operation_id, target, step.step_id))
 
         def speed(value):
-            self._command_sink(SetSpeechSpeed(value, uuid.uuid4().hex, learning,
-                                              snapshot.session_id if view.speaking else "", step.step_id))
+            if step is None:
+                return
+            if learning:
+                self._command_sink(SetSpeechSpeed(value, uuid.uuid4().hex, True,
+                                                  snapshot.session_id if view.speaking else "", step.step_id))
+            else:
+                self._command_sink(SetPopupSpeechSpeed(snapshot.session_id, step.step_id, value))
 
+        if step is not None and not learning:
+            state = replace(state, selected_speed=step.popup_speech_speed or state.selected_speed,
+                            pending_speed=None, update_pending=False)
         view.surface.render_audio_controls(ready and state.available, learning, model.pronunciation_segments, state, play, speed)
 
     def render(self, snapshot: SessionSnapshot) -> None:
