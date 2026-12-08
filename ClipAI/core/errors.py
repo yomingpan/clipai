@@ -111,6 +111,22 @@ class CancelledError(ClipAIError):
     code = "operation.cancelled"
 
 
+SpeechUnavailableReason = Literal["rate_limited", "network", "no_audio", "failed"]
+
+
+class SpeechUnavailableError(ClipAIError):
+    code = "speech.unavailable"
+
+    def __init__(self, reason: SpeechUnavailableReason) -> None:
+        super().__init__({
+            "rate_limited": "朗讀服務目前忙碌，請稍後再試。",
+            "network": "無法連線到朗讀服務，請檢查網路後再試。",
+            "no_audio": "朗讀服務未回傳音訊，請重試。",
+            "failed": "朗讀失敗，請重試。",
+        }[reason])
+        self.reason = reason
+
+
 class PasteFailure(ClipAIError):
     code = "paste.failed"
 

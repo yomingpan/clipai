@@ -10,6 +10,7 @@ from ClipAI.core.commands import CloseProviderSettings, ControlSurfaceActivated,
 from ClipAI.core.models import ControlSurfaceRef, ModelCatalogConnection, ProviderOption, ProviderSettingsInput, ProviderSettingsState
 from ClipAI.core.ports import NativeWindowSurface
 from ClipAI.ui.window_icons import CUSTOMTKINTER_ICON_DELAY_MS, destroy_window_icons, install_clipai_window_icons
+from ClipAI.ui.dialog_lifecycle import owned_window_is_open
 
 
 class ProviderSettingsDialog:
@@ -239,6 +240,9 @@ class ProviderSettingsDialog:
             else None
         )
         self._command_sink(RefreshProviderModels(provider, uuid.uuid4().hex, connection))
+
+    def is_open(self) -> bool:
+        return owned_window_is_open(self._window)
 
     def close(self) -> None:
         try:

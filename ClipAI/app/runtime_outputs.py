@@ -8,7 +8,7 @@ import uuid
 
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
-from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure
+from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure, SpeechUnavailableError
 from ClipAI.core.models import SpeechTarget, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
 from ClipAI.core.ports import DiagnosticsExporter, OperationTracker, OutputOperationPresenter, UserNotifier
 from ClipAI.core.state import SessionStatus
@@ -534,6 +534,14 @@ class ResultOutputRuntimeModule:
             ))
             if current and controller is not None:
                 controller.set_speaking(False)
+            return
+        except SpeechUnavailableError as exc:
+            current = self._operations.fail(intent, exc)
+            if current and controller is not None:
+                controller.set_speaking(False)
+            if current and intent.workflow_id == "global" and self._notifier is not None:
+                self._notifier.notify("ClipAI 朗讀", str(exc))
+            logger.info("Speech unavailable operation_id=%s reason=%s", intent.operation_id, exc.reason)
             return
         except InputError as exc:
             current = self._operations.fail(intent, exc)

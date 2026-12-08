@@ -33,6 +33,12 @@ class OwnedModalRegistry:
         self._voice_setup_dialog: VoiceSetupDialog | None = None
         self._about_dialog: AboutDialog | None = None
 
+    def has_open_surface(self) -> bool:
+        return any(dialog is not None and dialog.is_open() for dialog in (
+            self._provider_settings_dialog, self._personal_styles_dialog,
+            self._shortcut_guide_dialog, self._voice_setup_dialog, self._about_dialog,
+        ))
+
     def show_provider_settings(self, state: ProviderSettingsState) -> None:
         if self._provider_settings_dialog is None:
             if self._native_window_surface is None:

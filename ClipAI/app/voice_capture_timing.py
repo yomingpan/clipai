@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import logging
 from collections.abc import Callable
 
 from ClipAI.core.commands import (
@@ -12,6 +13,9 @@ from ClipAI.core.commands import (
 )
 from ClipAI.core.models import ShortcutPressId
 from ClipAI.core.voice import VoiceCaptureId, VoiceCapturePhase, VoiceProjection
+
+
+_LATENCY_LOGGER = logging.getLogger("clipai.voice_latency")
 
 
 class VoiceCaptureTiming:
@@ -30,6 +34,40 @@ class VoiceCaptureTiming:
         self._deadline: float | None = None
         self._timers: dict[str, object] = {}
         self._phase: VoiceCapturePhase | None = None
+        self._pressed_at: dict[ShortcutPressId, float] = {}
+        self._capture_started_at: float | None = None
+        self._capture_pressed_at: float | None = None
+
+    def begin_press(self, press_id: ShortcutPressId) -> None:
+        self._pressed_at[press_id] = self._clock()
+
+    def discard_press(self, press_id: ShortcutPressId) -> None:
+        self._pressed_at.pop(press_id, None)
+
+    def clear_presses(self) -> None:
+        self._pressed_at.clear()
+
+    def capture_started(self, capture_id: VoiceCaptureId) -> None:
+        if capture_id != self._capture_id or self._phase is not VoiceCapturePhase.STARTING:
+            return
+        if self._capture_started_at is None:
+            self._capture_started_at = self._clock()
+            press = self._press_id_for_capture(capture_id)
+            self._capture_pressed_at = self._pressed_at.pop(press, None) if press is not None else None
+
+    def _log_listening_latency(self, capture_id: VoiceCaptureId) -> None:
+        capture = self._capture_started_at
+        if capture is None:
+            return
+        pressed = self._capture_pressed_at
+        listening = self._clock()
+        _LATENCY_LOGGER.info(
+            "Voice latency capture_id=%s press_to_capture_ms=%s capture_to_listening_ms=%d press_to_listening_ms=%s",
+            capture_id, "none" if pressed is None else round((capture - pressed) * 1000),
+            round((listening - capture) * 1000),
+            "none" if pressed is None else round((listening - pressed) * 1000),
+        )
+        self._capture_started_at = self._capture_pressed_at = None
 
     def observe(self, projection: VoiceProjection) -> None:
         capture_id = projection.capture_id
@@ -50,6 +88,8 @@ class VoiceCaptureTiming:
                     6.0, lambda: self._dispatch_if_current(capture_id, VoiceFinalizeWatchdogExpired(capture_id))
                 )
         elif phase is VoiceCapturePhase.LISTENING:
+            if self._phase is not VoiceCapturePhase.LISTENING:
+                self._log_listening_latency(capture_id)
             self._cancel("finalize")
             if self._deadline is None:
                 self._deadline = self._clock() + 120.0
@@ -67,6 +107,7 @@ class VoiceCaptureTiming:
         self._capture_id = None
         self._deadline = None
         self._phase = None
+        self._capture_started_at = self._capture_pressed_at = None
 
     def _schedule_countdown(self, capture_id: VoiceCaptureId) -> None:
         if self._deadline is None or "countdown" in self._timers:

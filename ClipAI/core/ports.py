@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeVar
 
@@ -9,6 +10,18 @@ from ClipAI.core.models import ActionFeedbackRecord, ActionLanguagePackSelection
 from ClipAI.core.state import CancellationToken, SessionSnapshot
 from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource
 from ClipAI.core.voice import InlineDictationView, VoiceCaptureId, VoiceCaptureSurfaceContext, VoiceEngineEvent, VoiceLanguage, VoiceProjection, VoiceSetupId
+
+
+@dataclass(frozen=True)
+class RuntimeActivity:
+    queue_depth: int
+    last_enqueued_at: float
+    last_drained_at: float
+    shortcut_press_active: bool
+
+
+class RuntimeActivityReader(Protocol):
+    def current(self) -> RuntimeActivity: ...
 
 
 class LLMProvider(Protocol):

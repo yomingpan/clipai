@@ -12,6 +12,7 @@ from typing import cast
 import logging
 import queue
 
+from ClipAI.app.runtime_activity import RuntimeActivityTracker
 from ClipAI.app.runtime_interruption import InterruptionRuntimeModule
 from ClipAI.core.commands import SetPopupSpeechSpeed
 from ClipAI.services.user_preferences import SPEECH_SPEED_RATES
@@ -32,7 +33,7 @@ from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, Acti
 from ClipAI.core.commands import OpenGitHub
 from ClipAI.core.commands import CheckForManagedUpdate, ManagedUpdateCheckCompleted, ManagedUpdatePreparationProgress
 from ClipAI.core.models import ControlSurfaceRef, ShortcutObservationSnapshot
-from ClipAI.core.ports import ApplicationView, ForegroundWindowMonitor, OperationTracker, RuntimeComponent, ShortcutInput, ShortcutObservationLease
+from ClipAI.core.ports import ApplicationView, ForegroundWindowMonitor, OperationTracker, RuntimeActivityReader, RuntimeComponent, ShortcutInput, ShortcutObservationLease
 from ClipAI.services.provider_configuration import ProviderConfigurationResult
 from ClipAI.services.shortcut_catalog import ShortcutCatalog
 from ClipAI.services.user_control import UserControlCoordinator
@@ -92,6 +93,7 @@ class AppRuntime:
         action_language: ActionLanguageRuntimeModule | None = None,
         managed_update: ManagedUpdateRuntimeModule | None = None,
         background_components: tuple[RuntimeComponent, ...] = (),
+        activity: RuntimeActivityTracker | None = None,
     ) -> None:
         self._shortcuts = shortcuts
         self._view = view
@@ -118,6 +120,7 @@ class AppRuntime:
         self._result_output_module.bind_user_control(self._user_control)
         self._provider_configuration_module.bind_user_control(self._user_control)
         self._commands: queue.Queue[object] = queue.Queue()
+        self._activity = activity if activity is not None else RuntimeActivityTracker()
         self._listener: ShortcutInput | None = None
         self._shortcut_observation: ShortcutObservationLease | None = None
         self._tray: RuntimeComponent | None = None
@@ -150,8 +153,13 @@ class AppRuntime:
     def _provider_selection_presenter(self, presenter) -> None:
         self._provider_configuration_module._provider_selection_presenter = presenter
 
+    @property
+    def activity(self) -> RuntimeActivityReader:
+        return self._activity
+
     def enqueue(self, command: object) -> None:
         if not self._stopping:
+            self._activity.accepted()
             self._commands.put(command)
 
     def start(self) -> None:
@@ -182,12 +190,14 @@ class AppRuntime:
                 command = self._commands.get_nowait()
             except queue.Empty:
                 return
+            self._activity.drained(command)
             self._route(command)
 
     def stop(self) -> None:
         if self._stopping:
             return
         self._stopping = True
+        self._activity.reset_presses()
         teardown = [
             self._managed_update_module.stop if self._managed_update_module is not None else None,
             self._foreground_monitor.stop if self._foreground_monitor is not None else None,

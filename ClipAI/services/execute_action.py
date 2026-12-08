@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import contextmanager
+import logging
+from time import monotonic
 from typing import TypeVar
+from uuid import uuid4
 
 from ClipAI.core.commands import SpeakAcceptedResult
 from ClipAI.core.errors import CancelledError, ClipAIError, ProviderUnavailableError
@@ -18,6 +22,33 @@ from ClipAI.services.result_processor import ResultProcessor
 from ClipAI.services.result_router import ResultRouter
 from ClipAI.services.workflow_controller import WorkflowController
 from ClipAI.services.user_preferences import UserPreferencesCoordinator
+
+
+_LATENCY_LOGGER = logging.getLogger("clipai.provider_latency")
+
+
+@contextmanager
+def _measure_provider_latency(invocation_id: str, provider: str, stream: bool):
+    started = monotonic()
+    first_text_at: float | None = None
+
+    def observe(event: LLMProviderEvent) -> None:
+        nonlocal first_text_at
+        if first_text_at is None and (
+            (isinstance(event, LLMTextDelta) and event.text)
+            or (isinstance(event, LLMCompleted) and event.result.text)
+        ):
+            first_text_at = monotonic()
+
+    try:
+        yield observe
+    finally:
+        _LATENCY_LOGGER.info(
+            "Provider latency invocation_id=%s provider=%s stream=%d first_text_ms=%s total_ms=%d",
+            invocation_id, provider, stream,
+            "none" if first_text_at is None else round((first_text_at - started) * 1000),
+            round((monotonic() - started) * 1000),
+        )
 
 
 class ActionExecutor:
@@ -323,9 +354,11 @@ class ActionExecutor:
             ),
         )
         result: LLMResult | None = None
-        async for event in binding.provider.execute(request, cancellation, stream=False):
-            if isinstance(event, LLMCompleted):
-                result = event.result
+        with _measure_provider_latency(uuid4().hex, binding.provider_id, False) as observe:
+            async for event in binding.provider.execute(request, cancellation, stream=False):
+                observe(event)
+                if isinstance(event, LLMCompleted):
+                    result = event.result
         if cancellation.is_cancelled:
             raise CancelledError("dictation refinement was cancelled")
         if result is None:
@@ -363,13 +396,14 @@ class ActionExecutor:
             operation = self._operation_tracker.start(f"llm:{invocation_id}", "llm")
         try:
             result: LLMResult | None = None
-            events = binding.provider.execute(request, cancellation, stream=stream)
-            async for event in coalesce_provider_events(events):
-                if isinstance(event, LLMTextDelta):
-                    if workflow.append_provider_text(invocation_id, event.text) is None:
-                        raise CancelledError("action invocation was replaced")
-                elif isinstance(event, LLMCompleted):
-                    result = event.result
+            with _measure_provider_latency(invocation_id, binding.provider_id, stream) as observe:
+                events = binding.provider.execute(request, cancellation, stream=stream)
+                async for event in coalesce_provider_events(events, observe=observe):
+                    if isinstance(event, LLMTextDelta):
+                        if workflow.append_provider_text(invocation_id, event.text) is None:
+                            raise CancelledError("action invocation was replaced")
+                    elif isinstance(event, LLMCompleted):
+                        result = event.result
             if result is None:
                 raise ClipAIError("AI provider did not return a terminal result")
         except asyncio.CancelledError:
@@ -416,6 +450,7 @@ async def coalesce_provider_events(
     events: AsyncIterator[LLMProviderEvent],
     *,
     interval_seconds: float = 0.04,
+    observe: Callable[[LLMProviderEvent], None] | None = None,
 ) -> AsyncIterator[LLMProviderEvent]:
     """Bound partial projection frequency while flushing terminal events immediately."""
 
@@ -437,6 +472,8 @@ async def coalesce_provider_events(
             except StopAsyncIteration:
                 pending = None
                 break
+            if observe is not None:
+                observe(event)
             pending = asyncio.create_task(anext(iterator))
             if isinstance(event, LLMTextDelta):
                 if not buffered:

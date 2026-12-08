@@ -119,6 +119,34 @@ def _preload_uia() -> None:
     from System.Windows.Automation.Text import TextPatternRangeEndpoint
 
 
+def _warm_uia_session() -> None:
+    from System.Diagnostics import Process
+    from System.Windows.Automation import AutomationElement, TextPattern, TreeWalker
+
+    root = AutomationElement.RootElement
+    _ = root.Current.ClassName
+    TreeWalker.RawViewWalker.GetFirstChild(root)
+    _ = TextPattern.Pattern
+    process = Process.GetCurrentProcess()
+    try:
+        _ = process.ProcessName, process.MainModule
+    finally:
+        process.Dispose()
+
+
+def _prepare_uia_session() -> bool:
+    try:
+        _preload_uia()
+    except Exception:
+        return False
+    try:
+        _warm_uia_session()
+    except Exception:
+        # Readiness reports CLR preload, independent of the optional session warmup.
+        pass
+    return True
+
+
 def read_selection(source: SelectionSource) -> NativeSelectionResult:
     if capture_windows_source(source.window) != source:
         return _unknown("source_changed")
@@ -229,21 +257,13 @@ def read_selection(source: SelectionSource) -> NativeSelectionResult:
 def main() -> None:
     cast(TextIOWrapper, sys.stdin).reconfigure(encoding="utf-8")
     cast(TextIOWrapper, sys.stdout).reconfigure(encoding="utf-8")
-    try:
-        _preload_uia()
-    except Exception:
-        # A request still reports the real UIA failure through its normal typed
-        # outcome. Warmup cannot fabricate selection evidence or write content.
-        pass
+    ready = _prepare_uia_session()
     for line in sys.stdin:
         try:
             payload = json.loads(line)
             if payload == {"warmup": True}:
-                try:
-                    _preload_uia()
-                    ready = True
-                except Exception:
-                    ready = False
+                if not ready:
+                    ready = _prepare_uia_session()
                 sys.stdout.write(json.dumps({"uia_ready": ready}) + "\n")
                 sys.stdout.flush()
                 continue

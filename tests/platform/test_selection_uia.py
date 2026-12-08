@@ -31,10 +31,53 @@ def test_worker_preloads_uia_before_waiting_for_any_source_request(monkeypatch):
         def reconfigure(self, **kwargs):
             pass
     monkeypatch.setattr(worker, "_preload_uia", lambda: events.append("preload"))
+    monkeypatch.setattr(worker, "_warm_uia_session", lambda: events.append("warm"))
     monkeypatch.setattr(sys, "stdin", Input())
     monkeypatch.setattr(sys, "stdout", Output())
     worker.main()
-    assert events == ["preload", "read"]
+    assert events == ["preload", "warm", "read"]
+
+
+@pytest.mark.parametrize("clr_ready", [True, False])
+def test_warmup_acknowledges_clr_readiness_even_if_session_warmup_fails(monkeypatch, clr_ready):
+    class Stream(io.StringIO):
+        def reconfigure(self, **kwargs):
+            pass
+
+    calls = []
+
+    def preload():
+        if not clr_ready:
+            raise OSError
+
+    def warm():
+        calls.append("warm")
+        raise OSError
+
+    output = Stream()
+    monkeypatch.setattr(sys, "stdin", Stream('{"warmup": true}\n'))
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setattr(worker, "_preload_uia", preload)
+    monkeypatch.setattr(worker, "_warm_uia_session", warm)
+    worker.main()
+    assert json.loads(output.getvalue()) == {"uia_ready": clr_ready}
+    assert calls == (["warm"] if clr_ready else [])
+
+
+def test_warmup_uses_only_the_desktop_root_and_own_process(monkeypatch):
+    root = SimpleNamespace(Current=SimpleNamespace(ClassName="Desktop"))
+    calls = []
+    process = SimpleNamespace(ProcessName="fixture", MainModule=object(), Dispose=lambda: calls.append("dispose"))
+    monkeypatch.setitem(sys.modules, "System.Diagnostics", SimpleNamespace(
+        Process=SimpleNamespace(GetCurrentProcess=lambda: process),
+    ))
+    monkeypatch.setitem(sys.modules, "System.Windows.Automation", SimpleNamespace(
+        AutomationElement=SimpleNamespace(RootElement=root),
+        TreeWalker=SimpleNamespace(RawViewWalker=SimpleNamespace(GetFirstChild=calls.append)),
+        TextPattern=SimpleNamespace(Pattern=object()),
+    ))
+    worker._warm_uia_session()
+    assert calls == [root, "dispose"]
 
 
 def test_unconfirmed_retirement_detaches_dead_worker_and_next_capture_spawns(monkeypatch, caplog):

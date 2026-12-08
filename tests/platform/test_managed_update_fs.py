@@ -22,6 +22,29 @@ def test_atomic_json_round_trip_supports_windows_long_paths(tmp_path: Path):
     assert read_json(destination) == {"value": "ok", "version": 1}
 
 
+@pytest.mark.parametrize("winerror, attempts", [(5, 5), (32, 5), (17, 1), (None, 1)])
+def test_atomic_replace_retries_only_transient_windows_errors(tmp_path, monkeypatch, winerror, attempts):
+    from ClipAI.platform import managed_update_fs
+
+    error = PermissionError("locked")
+    error.winerror = winerror
+    calls = []
+    waits = []
+
+    def replace(source, destination):
+        calls.append((source, destination))
+        raise error
+
+    monkeypatch.setattr(managed_update_fs.os, "replace", replace)
+    monkeypatch.setattr(managed_update_fs.time, "sleep", waits.append)
+    with pytest.raises(PermissionError) as caught:
+        atomic_write_json(tmp_path / "state.json", {})
+    assert caught.value is error
+    assert len(calls) == attempts
+    assert waits == [0.05] * (attempts - 1)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_containment_rejects_parent_escape(tmp_path: Path):
     assert require_contained(tmp_path, tmp_path / "child") == tmp_path / "child"
     with pytest.raises(ManagedUpdateFileError, match="escapes"):

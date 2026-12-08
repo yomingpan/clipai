@@ -188,6 +188,7 @@ def test_external_output_visibility_actions_are_mechanical() -> None:
             return True
 
     dialog = BaseDialog.__new__(BaseDialog)
+    dialog._unbound = False
     dialog._primary_surface_host = Host()
 
     dialog.apply_external_output_visibility("hidden")
@@ -684,16 +685,12 @@ def test_canvas_configure_drives_surface_from_observed_allocation() -> None:
         def resize(self, *args, **kwargs) -> None:
             self.resize_call = (args, kwargs)
 
-    class Canvas:
+    class ContentFrame:
         def __init__(self) -> None:
-            self.coords_call = None
-            self.itemconfigure_call = None
+            self.placement = None
 
-        def coords(self, *args) -> None:
-            self.coords_call = args
-
-        def itemconfigure(self, *args, **kwargs) -> None:
-            self.itemconfigure_call = (args, kwargs)
+        def place(self, **kwargs) -> None:
+            self.placement = kwargs
 
     class Flash:
         def __init__(self) -> None:
@@ -708,16 +705,14 @@ def test_canvas_configure_drives_surface_from_observed_allocation() -> None:
     dialog._surface_inset = 8
     dialog._corner_radius = 18
     dialog._border_inset = 2
-    dialog._surface_window = "surface"
     dialog._painter = Painter()
-    dialog.canvas = Canvas()
+    dialog.surface = ContentFrame()
     dialog._flash_controller = Flash()
 
     dialog._on_canvas_configure(type("Event", (), {"width": 800, "height": 640})())
 
     assert dialog._painter.resize_call == ((800, 640), {"radius": 36, "inset": 4})
-    assert dialog.canvas.coords_call == ("surface", 16, 16)
-    assert dialog.canvas.itemconfigure_call == (("surface",), {"width": 768, "height": 608})
+    assert dialog.surface.placement == {"x": 16, "y": 16, "width": 768, "height": 608}
     assert dialog._flash_controller.redraws == 1
 
 
@@ -812,6 +807,7 @@ def test_withdrawn_dialog_can_be_revealed_after_content_is_built() -> None:
             return True
 
     dialog = BaseDialog.__new__(BaseDialog)
+    dialog._unbound = False
     dialog._primary_surface_host = Host()
     dialog._primary_surface_lease = "result-lease"
 
@@ -1006,6 +1002,7 @@ def test_dialog_lifecycle_requires_native_window_activation_when_configured() ->
 def test_native_close_request_uses_callback_instead_of_destroying_the_dialog() -> None:
     events: list[str] = []
     dialog = BaseDialog.__new__(BaseDialog)
+    dialog._unbound = False
     dialog._on_close_request = lambda: events.append("close-requested")
     dialog.close = lambda: events.append("destroyed")
     dialog._primary_surface_host = type(
@@ -1372,6 +1369,9 @@ def test_presentation_surface_returns_canonical_markdown_for_rendered_selection(
     from ClipAI.services.presentation import MarkdownPresentationParser
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
             self.selection = (0, 0)
@@ -1409,6 +1409,9 @@ def test_presentation_surface_records_whole_multiline_blocks_for_triple_click() 
     from ClipAI.ui.text_layout import strip_display_break_hints
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
 
@@ -1485,6 +1488,9 @@ def test_presentation_surface_preserves_selection_after_a_semantic_space(
     from ClipAI.services.presentation import MarkdownPresentationParser
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
             self.selection = (0, 0)
@@ -1528,6 +1534,9 @@ def test_presentation_surface_renders_retrieval_spacer_without_showing_marker() 
     from ClipAI.services.presentation import MarkdownPresentationParser
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
             self.insertions = []
@@ -1618,6 +1627,9 @@ def test_tooltip_renders_for_native_tk_widget_using_widget_scaling(monkeypatch) 
             pass
 
     class Widget:
+        def winfo_viewable(self):
+            return True
+
         def bind(self, *_args, **_kwargs) -> None:
             pass
 
@@ -1692,6 +1704,9 @@ def test_tooltip_destroys_unrendered_window_on_label_failure(monkeypatch) -> Non
             pass
 
     class Widget:
+        def winfo_viewable(self):
+            return True
+
         def bind(self, *_args, **_kwargs) -> None:
             pass
 
@@ -1845,6 +1860,9 @@ def test_baseline_action_refresh_cannot_override_popup_control_operation_gate() 
             if "state" in kwargs:
                 self.state = kwargs["state"]
 
+        def cget(self, _name):
+            return self.state
+
     class Surface:
         def __init__(self) -> None:
             self.dialog = type("Dialog", (), {"lifecycle": object()})()
@@ -1865,6 +1883,36 @@ def test_baseline_action_refresh_cannot_override_popup_control_operation_gate() 
     actions.set_enabled("copy", True)
     assert actions._buttons["copy"].state == "normal"
     assert actions._buttons["archive"].state == "disabled"
+
+
+def test_binding_action_callbacks_does_not_enable_them_before_availability_projection() -> None:
+    class Button:
+        def __init__(self, state):
+            self.state = state
+            self.state_updates = []
+
+        def cget(self, name):
+            assert name == "state"
+            return self.state
+
+        def configure(self, **kwargs):
+            if "state" in kwargs:
+                self.state = kwargs["state"]
+                self.state_updates.append(self.state)
+
+    class Surface:
+        dialog = type("Dialog", (), {"lifecycle": object()})()
+
+        def add_action_slot(self, *_args, state="normal", **_kwargs):
+            return Button(state)
+
+    actions = StandardResultActions(Surface())
+    actions.configure(on_copy=lambda: None, enable_bound_actions=False)
+    assert actions._buttons["copy"].state == "disabled"
+    assert actions._buttons["copy"].state_updates == []
+    actions.set_available(("copy",))
+    actions.set_available(("copy",))
+    assert actions._buttons["copy"].state_updates == ["normal"]
 
 
 def test_repeated_action_pulse_restarts_feedback_timer() -> None:
@@ -2023,8 +2071,8 @@ def test_source_preview_stays_on_one_line_and_ellipsizes_over_limit() -> None:
     preview = ellipsize_source_preview(text)
     assert len(preview) == SOURCE_PREVIEW_MAX_CHARS
     assert preview.endswith("...")
-    source = inspect.getsource(BaseResultSurface._build)
-    assert "wraplength=0" in source
+    assert "wraplength=0" in inspect.getsource(BaseResultSurface._build_content)
+    source = inspect.getsource(BaseResultSurface._build_footer)
     assert 'self.footer.grid(row=5, column=0, sticky="ew"' in source
     assert 'self.paste_target_label.grid(row=0, column=0, sticky="w")' in source
     assert 'self.model_label.grid(row=0, column=1, sticky="e"' in source

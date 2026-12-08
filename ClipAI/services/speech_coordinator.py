@@ -5,7 +5,7 @@ from collections.abc import Callable
 import threading
 import uuid
 
-from ClipAI.core.errors import CancelledError
+from ClipAI.core.errors import CancelledError, SpeechUnavailableError
 from ClipAI.core.models import SpeechRequest, SpeechTarget
 from ClipAI.core.ports import ClipboardReader, OperationHandle, OperationTracker, SelectionReader, SpeechOutput
 from ClipAI.core.state import CancellationToken
@@ -53,6 +53,7 @@ class SpeechCoordinator:
         speech_text: SpeechTextPreprocessor | None = None,
         learning_rate: Callable[[], str] | None = None,
         speech_rate: Callable[[], str] | None = None,
+        rate_limit_backoff: Callable[[CancellationToken], object] = lambda token: token.wait(1.5),
     ) -> None:
         self._clipboard = clipboard
         self._selection_reader = selection_reader
@@ -62,6 +63,7 @@ class SpeechCoordinator:
         self._speech_text = speech_text or SpeechTextPreprocessor()
         self._speech_rate = speech_rate or (lambda: "+0%")
         self._learning_rate = learning_rate or self._speech_rate
+        self._rate_limit_backoff = rate_limit_backoff
         self._segments: tuple[str, ...] = ()
         self._segment_index = 0
         self._popup_step_id: str | None = None
@@ -207,6 +209,8 @@ class SpeechCoordinator:
                     raise CancelledError("speech was cancelled") from error
                 if attempt == 1:
                     raise
+                if isinstance(error, SpeechUnavailableError) and error.reason == "rate_limited":
+                    self._rate_limit_backoff(request.cancellation)
 
     def playback_position(self, workflow_id: str, *, step_id: str | None = None) -> tuple[str, tuple[str, ...]] | None:
         with self._lock:

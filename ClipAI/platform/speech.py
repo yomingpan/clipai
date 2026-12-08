@@ -4,10 +4,12 @@ import asyncio
 from pathlib import Path
 import tempfile
 import threading
+from aiohttp import WSServerHandshakeError
 import edge_tts.communicate as _edge_communicate
 from edge_tts.constants import TRUSTED_CLIENT_TOKEN
 
 from ClipAI.core.models import SpeechRequest
+from ClipAI.core.errors import SpeechUnavailableError, SpeechUnavailableReason
 
 
 LEGACY_EDGE_TTS_WSS_URL = _edge_communicate.WSS_URL
@@ -16,6 +18,16 @@ EDGE_TTS_WSS_URL = (
     f"?Ocp-Apim-Subscription-Key={TRUSTED_CLIENT_TOKEN}"
 )
 _EDGE_ENDPOINT_LOCK = threading.Lock()
+
+
+def _classify_failure(exc: Exception) -> SpeechUnavailableReason:
+    if getattr(exc, "status", None) == 429:
+        return "rate_limited"
+    if type(exc).__name__ == "NoAudioReceived":
+        return "no_audio"
+    if isinstance(exc, (OSError, WSServerHandshakeError)):
+        return "network"
+    return "failed"
 
 
 class EdgeSpeechOutput:
@@ -29,6 +41,12 @@ class EdgeSpeechOutput:
         self._playback_lock = threading.Lock()
 
     def speak(self, request: SpeechRequest) -> None:
+        try:
+            self._speak(request)
+        except Exception as exc:
+            raise SpeechUnavailableError(_classify_failure(exc)) from exc
+
+    def _speak(self, request: SpeechRequest) -> None:
         import edge_tts
         import pygame
 
@@ -57,7 +75,7 @@ class EdgeSpeechOutput:
                             try:
                                 asyncio.run(communicate.save(str(path)))
                             except Exception as exc:
-                                if endpoint != EDGE_TTS_WSS_URL or getattr(exc, "status", None) != 403:
+                                if endpoint != EDGE_TTS_WSS_URL or getattr(exc, "status", None) not in {403, 429}:
                                     raise
                             else:
                                 break

@@ -29,6 +29,7 @@ def guide_instruction(item: ShortcutGuideItem) -> str:
         return "單獨按右 Alt，放開時判定短按或長按。練習模式不會執行 Action；Esc 關閉指南。"
     modifiers = " + ".join(item.display_hotkey.split(" + ")[:-1])
     return f"請按住 {modifiers}，再按一個功能鍵。練習模式不會執行 Action；Esc 關閉指南。"
+from ClipAI.ui.dialog_lifecycle import owned_window_is_open
 
 
 class ShortcutGuideDialog:
@@ -124,6 +125,9 @@ class ShortcutGuideDialog:
         self.apply(snapshot)
         self._window.deiconify()
         self._window.lift()
+
+    def is_open(self) -> bool:
+        return owned_window_is_open(self._window)
 
     def close(self) -> None:
         try:

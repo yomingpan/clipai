@@ -9,6 +9,7 @@ from ClipAI.core.commands import CheckForManagedUpdate, CloseAbout, OpenGitHub
 from ClipAI.core.models import ManagedUpdatePresentation
 from ClipAI.ui.tray import create_tray_image
 from ClipAI.ui.window_icons import CUSTOMTKINTER_ICON_DELAY_MS, install_clipai_window_icons
+from ClipAI.ui.dialog_lifecycle import owned_window_is_open
 
 
 class AboutDialog:
@@ -153,6 +154,9 @@ class AboutDialog:
 
     def _request_close(self) -> None:
         self._command_sink(CloseAbout())
+
+    def is_open(self) -> bool:
+        return owned_window_is_open(self._window)
 
     def close(self) -> None:
         if self._window.winfo_exists():

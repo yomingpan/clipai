@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 import queue
 import logging
 import threading
+from time import monotonic
 import tkinter as tk
 import uuid
 import webbrowser
@@ -15,11 +16,18 @@ from ClipAI.core.commands import SetPopupSpeechSpeed, SetSpeechSpeed
 from ClipAI.core.models import SpeechSpeedState
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
-from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader
-from ClipAI.core.popup_presentation import project_popup_presentation
+from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader, RuntimeActivityReader
+from ClipAI.core.popup_presentation import PopupPresentationModel, project_popup_presentation
 from ClipAI.core.state import SessionSnapshot, SessionStatus
+from ClipAI.core.workflow_view_projection import (
+    AppendContent, Flash, InsertFollowUp, RenderPopup, ScheduleRecoveryExpiry,
+    SetContent, SetEditableContent, SetLoading, SetPresentation, SetVoiceDraftEditing,
+    SetVoiceDraftRevision, ShowActionMessage, ViewEffect, WorkflowViewOp, WorkflowViewState,
+    displayed_step_id, project_workflow_view,
+)
 from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceProjection
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface
+from ClipAI.ui.dialog_lifecycle import cancel_widget_timers, owned_window_is_open
 from ClipAI.ui.ime_composition import install_ime_composition_font
 from ClipAI.ui.popup_control import PopupControl, PopupControlRegistered, PopupControlShown, PopupForegroundPolled, PopupInsidePointerPressed, PopupOutsideFocusRequested, PopupOutsidePointerPressed, PopupOwnedDialogClosed, PopupOwnedDialogOpened, PopupProjectionContext, ToolkitFocusEntered
 from ClipAI.ui.popup_layout import PopupLayoutPolicy
@@ -28,6 +36,7 @@ from ClipAI.ui.unified_entry_panel import UnifiedEntryPanelDialog
 from ClipAI.ui.inline_dictation_owner import InlineDictationInterfaceOwner
 from ClipAI.ui.raster_resources import TkRasterResources
 from ClipAI.ui.owned_modals import OwnedModalRegistry
+from ClipAI.ui.result_view_standby import ResultViewStandby, StandbyBuild, StandbyOutcome, StandbyUiState
 
 _LOGGER = logging.getLogger("clipai.ui.result_dialog")
 
@@ -65,16 +74,22 @@ class _SessionView:
     content: str = ""
     step_id: str | None = None
     popup_control: PopupControl | None = None
-    flashed_completion_keys: set[str] = field(default_factory=set)
-    rendered_content_key: tuple[object, ...] | None = None
-    shown_guidance_keys: set[str] = field(default_factory=set)
+    projection_state: WorkflowViewState = field(default_factory=WorkflowViewState)
     close_requested: bool = False
     last_snapshot: SessionSnapshot | None = None
     voice_draft_revision: int = 0
-    applied_voice_insertion_revision: int | None = None
-    voice_draft_editing: bool = True
-    applied_follow_up_capture_ids: set[str] = field(default_factory=set)
     awaiting_initial_focus: bool = False
+    view_requested_at: float | None = None
+    build_ms: int = 0
+    bind_ms: int = 0
+    standby_outcome: StandbyOutcome = "disabled"
+    standby_age_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class _UnboundResultView:
+    dialog: BaseDialog
+    surface: BaseResultSurface
 
 
 @dataclass
@@ -83,15 +98,6 @@ class _PrimaryEntrySurface:
     host: PrimarySurfaceHost
     panel_lease: PrimarySurfaceLease
     workflow_id: str | None = None
-
-
-@dataclass(frozen=True)
-class WorkflowRenderPatch:
-    header: bool
-    content: bool
-    actions: bool
-    feedback: bool
-    visual_state: bool
 
 
 class LatestSnapshotMailbox:
@@ -114,6 +120,7 @@ class LatestSnapshotMailbox:
 
 
 class ResultDialogPresenter:
+    _standby: ResultViewStandby[_UnboundResultView] | None = None
     """One persistent Tk root that renders any number of session Toplevels."""
 
     def __init__(
@@ -128,6 +135,8 @@ class ResultDialogPresenter:
         speech_speed: SpeechSpeedState | None = None,
         application_version: str = "development",
         github_url: str = "https://github.com/yomingpan/clipai",
+        runtime_activity: RuntimeActivityReader | None = None,
+        result_popup_standby: bool = False,
     ) -> None:
         self._speech_speed = speech_speed
         self._root = ctk.CTk()
@@ -163,6 +172,11 @@ class ResultDialogPresenter:
             display_metrics=display_metrics,
         )
         self._voice_projection = voice_projection
+        if result_popup_standby and runtime_activity is not None:
+            self._standby = ResultViewStandby(
+                enabled=True, activity=runtime_activity,
+                read_ui=self._read_standby_ui, start_build=self._start_standby_build,
+            )
 
     def set_command_sink(self, sink: Callable[[object], None]) -> None:
         self._command_sink = sink
@@ -465,13 +479,19 @@ class ResultDialogPresenter:
             if self._stopping:
                 return
             command_pump()
+            if self._stopping:
+                return
             self._drain_updates()
-            self._tick_job = self._root.after(25, tick)
+            if not self._stopping:
+                if self._standby is not None:
+                    self._standby.tick()
+                self._tick_job = self._root.after(25, tick)
 
         self._tick_job = self._root.after(0, tick)
         try:
             self._root.mainloop()
         finally:
+            self._quit_mainloop()
             self._destroy_root()
 
     def stop(self) -> None:
@@ -489,11 +509,14 @@ class ResultDialogPresenter:
             except tk.TclError:
                 pass
             self._tick_job = None
+        if self._standby is not None:
+            self._standby.close()
         for view in list(self._views.values()):
             if view.popup_control is not None:
                 view.popup_control.dispose()
             view.dialog.close()
         self._views.clear()
+        self._inline_presenter.close_inline_dictation()
         self._modals.destroy()
         if self._entry_panel_dialog is not None:
             primary_entry = self._primary_entry_surface
@@ -512,6 +535,7 @@ class ResultDialogPresenter:
             return
         self._destroyed = True
         self._raster_resources.close()
+        cancel_widget_timers(self._root)
         try:
             self._root.destroy()
         except tk.TclError:
@@ -538,7 +562,10 @@ class ResultDialogPresenter:
                 self._apply_output_operation(self._output_updates.get_nowait())
             except queue.Empty:
                 break
-        for snapshot in self._updates.drain():
+        updates = self._updates.drain()
+        if updates and self._standby is not None:
+            self._standby.mark_ui_activity()
+        for snapshot in updates:
             self._apply(snapshot)
         while True:
             try:
@@ -558,6 +585,8 @@ class ResultDialogPresenter:
         self._popup_control(attention.workflow_id, view).present_attention(attention)
 
     def _handle_pointer_press(self, x: int, y: int) -> None:
+        if self._standby is not None:
+            self._standby.mark_ui_activity()
         entry_panel = getattr(self, "_entry_panel_dialog", None)
         if entry_panel is not None and not entry_panel.contains_screen_point(x, y):
             entry_panel.request_close()
@@ -612,11 +641,18 @@ class ResultDialogPresenter:
                     mount_primary_content=False,
                 )
             else:
-                if snapshot.status in {SessionStatus.CREATED, SessionStatus.READING_INPUT}:
-                    view = self._create_view(snapshot.session_id, show_on_create=False)
-                    show_preparing = True
-                else:
-                    view = self._create_view(snapshot.session_id)
+                requested_at = monotonic()
+                show_preparing = snapshot.status in {SessionStatus.CREATED, SessionStatus.READING_INPUT}
+                view, outcome = self._take_standby_view(snapshot.session_id, show_on_create=not show_preparing)
+                if view is None:
+                    if show_preparing:
+                        view = self._create_view(snapshot.session_id, show_on_create=False)
+                    else:
+                        view = self._create_view(snapshot.session_id)
+                view.view_requested_at = requested_at
+                view.standby_outcome = outcome
+                if not show_preparing:
+                    self._log_shown(snapshot, view)
             self._views[snapshot.session_id] = view
             if primary_transition is not None:
                 self._register_view(
@@ -627,184 +663,26 @@ class ResultDialogPresenter:
                 )
             else:
                 self._register_view(snapshot.session_id, view, focus_on_show=snapshot.status not in {SessionStatus.CREATED, SessionStatus.READING_INPUT, SessionStatus.AWAITING_INPUT_CHOICE})
-        previous = view.last_snapshot
-        if snapshot.status is SessionStatus.VOICE_REVIEW and (
-            previous is None or previous.status is not SessionStatus.VOICE_REVIEW
-        ):
-            view.voice_draft_editing = True
-        patch = workflow_render_patch(previous, snapshot)
+        operations, view.projection_state = project_workflow_view(
+            view.last_snapshot, snapshot, view.projection_state, view.surface.follow_up_visible,
+        )
         view.revision = snapshot.revision
-        previous_step_id = view.step_id
         view.content = snapshot.content
-        view.step_id = _displayed_step_id(snapshot)
-        if previous_step_id is not None and view.step_id != previous_step_id:
-            view.surface.close_feedback_overlay()
-        guidance_key = view.step_id or ""
+        view.step_id = displayed_step_id(snapshot)
         popup_model = project_popup_presentation(
             snapshot,
-            guidance_already_shown=guidance_key in view.shown_guidance_keys,
+            guidance_already_shown=next(
+                op.guidance_already_shown for op in operations if isinstance(op, RenderPopup)
+            ),
         )
-        view.surface.render(popup_model)
-        if popup_model.input_recovery_id is not None and (
-            previous is None or previous.input_recovery is None
-            or previous.input_recovery.recovery_id != popup_model.input_recovery_id
-        ):
-            view.dialog.lifecycle.schedule(
-                15000,
-                lambda sid=snapshot.session_id, rid=popup_model.input_recovery_id, current=view: self._expire_recovery_if_unfocused(sid, current, rid),
-            )
-        if popup_model.guidance:
-            view.shown_guidance_keys.add(guidance_key)
-        if patch.header:
-            self._project_popup_context(snapshot.session_id, view)
-        content_key = _content_render_key(snapshot)
-        content_changed = patch.content
-        if snapshot.status == SessionStatus.VOICE_REVIEW:
-            origin = snapshot.voice_origin
-            if origin is not None:
-                view.voice_draft_revision = origin.revision
-                insertion = origin.latest_insertion
-                caret_offset = None
-                if (
-                    insertion is not None
-                    and insertion.projection_revision != view.applied_voice_insertion_revision
-                ):
-                    caret_offset = insertion.end
-
-                def update_voice_draft(text: str, sid=snapshot.session_id, rendered=view) -> None:
-                    expected_revision = rendered.voice_draft_revision
-                    rendered.voice_draft_revision += 1
-                    self._command_sink(UpdateVoiceDraft(sid, expected_revision, text))
-
-                entered_voice_review = (
-                    previous is None
-                    or previous.status is not SessionStatus.VOICE_REVIEW
-                )
-                # Continuous edit snapshots acknowledge the canonical revision.
-                # Repainting them can erase a newer native widget mutation that
-                # has not reached the command pump yet.
-                if (
-                    entered_voice_review
-                    or caret_offset is not None
-                    or not view.voice_draft_editing
-                ):
-                    view.surface.set_editable_content(
-                        snapshot.content,
-                        update_voice_draft,
-                        caret_offset=caret_offset,
-                    )
-                if insertion is not None and caret_offset is not None:
-                    view.applied_voice_insertion_revision = insertion.projection_revision
-                view.surface.set_voice_draft_editing(view.voice_draft_editing)
-                voice_notice_changed = (
-                    bool(snapshot.voice_status_text)
-                    and snapshot.voice_status_text != "Review your dictation."
-                    and (
-                        previous is None
-                        or previous.voice_status_text != snapshot.voice_status_text
-                    )
-                )
-                if (not snapshot.content and snapshot.status_text) or voice_notice_changed:
-                    view.dialog.flash("warning")
-                    view.surface.show_action_message(snapshot.status_text, 4000)
-        elif snapshot.status is SessionStatus.CONTEXT_QUESTION:
-            if content_changed:
-                view.surface.set_content_chunks([])
-        elif snapshot.status is SessionStatus.AWAITING_INPUT_CHOICE:
-            if content_changed:
-                recovery = snapshot.input_recovery
-                message = snapshot.status_text
-                if recovery is not None:
-                    message += "\n\n" + (
-                        "可使用上方預覽的剪貼簿內容，繼續原本的任務。"
-                        if recovery.clipboard_document is not None
-                        else "請回到原應用程式，選取或複製內容後再試一次。"
-                    )
-                view.surface.set_content_chunks([(message, "body")])
-        elif snapshot.status == SessionStatus.FAILED:
-            view.dialog.flash("error")
-            if content_changed:
-                if snapshot.content:
-                    if (
-                        previous is not None
-                        and previous.result_completeness == "partial"
-                        and snapshot.result_completeness == "partial"
-                        and snapshot.content.startswith(previous.content)
-                    ):
-                        view.surface.append_content_text(snapshot.content[len(previous.content):], "body")
-                    else:
-                        view.surface.set_content_chunks([(snapshot.content, "body")])
-                else:
-                    view.surface.set_content_chunks([(snapshot.error, "body")])
-        elif snapshot.status in {SessionStatus.COMPLETED, SessionStatus.STOPPED}:
-            if snapshot.status == SessionStatus.STOPPED:
-                view.surface.show_action_message("已停止", 1000)
-            completion_key = view.step_id or snapshot.content
-            if snapshot.status == SessionStatus.COMPLETED and completion_key and completion_key not in view.flashed_completion_keys:
-                view.flashed_completion_keys.add(completion_key)
-                view.dialog.flash("success")
-            if content_changed:
-                if snapshot.presentation is not None:
-                    view.surface.set_presentation_document(snapshot.presentation)
-                elif snapshot.status == SessionStatus.STOPPED and not snapshot.content:
-                    view.surface.set_content_chunks([("已停止", "body")])
-                else:
-                    view.surface.set_content_chunks([(snapshot.content, "body")])
-        else:
-            if content_changed:
-                if snapshot.content:
-                    if (
-                        previous is not None
-                        and previous.result_completeness == "partial"
-                        and snapshot.result_completeness == "partial"
-                        and snapshot.content.startswith(previous.content)
-                    ):
-                        view.surface.append_content_text(snapshot.content[len(previous.content):], "body")
-                    else:
-                        view.surface.set_content_chunks([(snapshot.content, "body")])
-                else:
-                    view.surface.set_loading(snapshot.status_text)
-        if content_changed:
-            view.rendered_content_key = content_key
-        if (
-            snapshot.question_composer_revision
-            and (
-                previous is None
-                or snapshot.question_composer_revision != previous.question_composer_revision
-            )
-        ):
-            self._show_follow_up(snapshot.session_id)
-        insertion = snapshot.voice_follow_up_insertion
-        if (
-            snapshot.voice_capture_id is not None
-            and snapshot.status is not SessionStatus.VOICE_REVIEW
-            and "follow_up" in snapshot.available_actions
-            and not view.surface.follow_up_visible
-        ):
-            self._show_follow_up(snapshot.session_id)
-        if insertion is not None and insertion.capture_id not in view.applied_follow_up_capture_ids:
-            view.applied_follow_up_capture_ids.add(insertion.capture_id)
-            view.surface.insert_follow_up_text(insertion.text)
-            view.surface.set_follow_up_active(True)
-        self._configure_voice_control(snapshot, view)
-        view.speaking = snapshot.speaking
-        if (
-            previous is not None
-            and (
-                (previous.status in {SessionStatus.VOICE_LISTENING, SessionStatus.VOICE_FINALIZING}
-                 and snapshot.status is SessionStatus.VOICE_REVIEW)
-                or (previous.status in {SessionStatus.CREATED, SessionStatus.READING_INPUT}
-                    and snapshot.status is SessionStatus.AWAITING_INPUT_CHOICE
-                    and popup_model.clipboard_choice_available)
-                or (previous.status in {SessionStatus.CREATED, SessionStatus.READING_INPUT}
-                    and snapshot.status in {SessionStatus.PREPARING_REQUEST, SessionStatus.REQUESTING_PROVIDER, SessionStatus.PROCESSING_RESULT, SessionStatus.COMPLETED})
-            )
-        ):
-            self._schedule_initial_focus(snapshot.session_id, view)
-        self._render_audio(view, snapshot, popup_model)
+        for operation in operations:
+            self._apply_view_operation(snapshot, view, operation, popup_model)
         view.last_snapshot = snapshot
         if show_preparing:
+            showing = monotonic()
             applied = view.dialog.apply_external_output_visibility("visible_no_activate")
+            view.bind_ms += round((monotonic() - showing) * 1000)
+            self._log_shown(snapshot, view)
             if applied is False:
                 _LOGGER.warning("Input preparation visibility failed workflow_id=%s", snapshot.session_id)
         if primary_transition is not None:
@@ -814,6 +692,67 @@ class ResultDialogPresenter:
                 primary_transition,
             )
             return
+
+    def _apply_view_operation(
+        self,
+        snapshot: SessionSnapshot,
+        view: _SessionView,
+        operation: WorkflowViewOp,
+        model: PopupPresentationModel,
+    ) -> None:
+        workflow_id = snapshot.session_id
+        match operation:
+            case RenderPopup():
+                view.surface.render(model)
+            case ScheduleRecoveryExpiry(recovery_id):
+                view.dialog.lifecycle.schedule(
+                    15000, lambda: self._expire_recovery_if_unfocused(workflow_id, view, recovery_id),
+                )
+            case SetVoiceDraftRevision(revision):
+                view.voice_draft_revision = revision
+            case SetEditableContent(text, caret_offset):
+                def update_voice_draft(edited: str) -> None:
+                    expected_revision = view.voice_draft_revision
+                    view.voice_draft_revision += 1
+                    self._command_sink(UpdateVoiceDraft(workflow_id, expected_revision, edited))
+
+                view.surface.set_editable_content(text, update_voice_draft, caret_offset=caret_offset)
+            case SetVoiceDraftEditing(editing):
+                view.surface.set_voice_draft_editing(editing)
+            case Flash(state):
+                view.dialog.flash(state)
+            case ShowActionMessage(text, duration_ms):
+                view.surface.show_action_message(text, duration_ms)
+            case SetContent(chunks):
+                view.surface.set_content_chunks(list(chunks))
+            case AppendContent(text):
+                view.surface.append_content_text(text, "body")
+            case SetPresentation(document):
+                view.surface.set_presentation_document(document)
+            case SetLoading(text):
+                view.surface.set_loading(text)
+            case InsertFollowUp(text):
+                view.surface.insert_follow_up_text(text)
+                view.surface.set_follow_up_active(True)
+            case ViewEffect.CLOSE_FEEDBACK:
+                view.surface.close_feedback_overlay()
+            case ViewEffect.PROJECT_POPUP_CONTEXT:
+                self._project_popup_context(workflow_id, view)
+            case ViewEffect.SHOW_FOLLOW_UP:
+                self._show_follow_up(workflow_id)
+            case ViewEffect.CONFIGURE_VOICE:
+                self._configure_voice_control(snapshot, view)
+                view.speaking = snapshot.speaking
+            case ViewEffect.SCHEDULE_INITIAL_FOCUS:
+                self._schedule_initial_focus(workflow_id, view)
+            case ViewEffect.RENDER_AUDIO:
+                self._render_audio(view, snapshot, model)
+            case ViewEffect.FIRST_CONTENT_RENDERED:
+                if view.view_requested_at is not None:
+                    _LOGGER.info("Popup first content workflow_id=%s first_content_ms=%d", workflow_id,
+                                 round((monotonic() - view.view_requested_at) * 1000))
+            case _:
+                raise TypeError(f"Unknown Workflow view operation: {type(operation).__name__}")
 
     def _complete_primary_entry_transition(
         self,
@@ -846,6 +785,8 @@ class ResultDialogPresenter:
             if view.popup_control is not None:
                 view.popup_control.dispose()
             self._views.pop(session_id, None)
+            if self._standby is not None:
+                self._standby.mark_ui_activity()
 
     def _close_dead_view(self, session_id: str, view: _SessionView) -> None:
         if self._views.get(session_id) is not view:
@@ -1056,62 +997,122 @@ class ResultDialogPresenter:
             not capture_active and bool(view.surface.follow_entry.get().strip())
         )
 
-    def _create_view(
-        self,
-        session_id: str,
-        *,
+    def _popup_bounds(self) -> tuple[PopupBounds, float]:
+        metrics = self._display_metrics.current() if self._display_metrics is not None else None
+        if metrics is None:
+            return PopupBounds(20, 20, 400, 336), 1.0
+        return self._layout_policy.calculate(metrics), metrics.scale
+
+    def _read_standby_ui(self) -> StandbyUiState:
+        bounds, scale = self._popup_bounds()
+        entry = self._primary_entry_surface
+        return StandbyUiState(
+            scale, bounds,
+            self._modals.has_open_surface() or self._inline_presenter.is_open()
+            or (entry is not None and owned_window_is_open(entry.host.window)),
+            any(view.dialog.is_visible() for view in self._views.values()),
+        )
+
+    def _start_unbound_view(
+        self, *,
         bounds: PopupBounds | None = None,
-        show_on_create: bool = True,
         primary_host: PrimarySurfaceHost | None = None,
         primary_lease: PrimarySurfaceLease | None = None,
-        mount_primary_content: bool = True,
-    ) -> _SessionView:
+        deferred: bool = False,
+    ) -> _UnboundResultView:
         if bounds is None:
-            metrics = (
-                self._display_metrics.current()
-                if self._display_metrics is not None
-                else None
-            )
-            bounds = self._layout_policy.calculate(metrics) if metrics is not None else None
+            bounds, _ = self._popup_bounds()
+        owns_host = primary_host is None
         if primary_host is None:
-            bounds = bounds or PopupBounds(20, 20, 400, 336)
             primary_host = PrimarySurfaceHost(
-                self._root,
-                PrimarySurfaceSpec(bounds),
-                self._native_window_surface,
+                self._root, PrimarySurfaceSpec(bounds), self._native_window_surface,
             )
-            primary_lease = primary_host.acquire()
-        dialog = BaseDialog(
-            title="ClipAI",
-            width=bounds.width if bounds else 400,
-            height=bounds.height if bounds else 336,
-            position="cursor",
-            background_color="#111111",
-            surface_color="#2B2B2B",
-            frameless=True,
-            transparent_background=True,
-            surface_inset=8,
-            master=self._root,
-            x=bounds.x if bounds else None,
-            y=bounds.y if bounds else None,
-            minimum_width=340,
-            minimum_height=220,
-            hide_from_task_switcher=True,
-            show_on_create=show_on_create if primary_host is None else False,
-            on_close_request=lambda sid=session_id: self._request_close(sid),
-            primary_surface_host=primary_host,
-            primary_surface_lease=primary_lease,
-            mount_primary_content=mount_primary_content,
+        try:
+            if owns_host:
+                primary_lease = primary_host.acquire()
+            dialog = BaseDialog(
+                title="ClipAI",
+                width=bounds.width,
+                height=bounds.height,
+                position="cursor",
+                background_color="#111111",
+                surface_color="#2B2B2B",
+                frameless=True,
+                transparent_background=True,
+                surface_inset=8,
+                master=self._root,
+                x=bounds.x,
+                y=bounds.y,
+                minimum_width=340,
+                minimum_height=220,
+                hide_from_task_switcher=True,
+                show_on_create=False,
+                unbound=True,
+                primary_surface_host=primary_host,
+                primary_surface_lease=primary_lease,
+                mount_primary_content=False,
+            )
+            surface = BaseResultSurface(dialog, key_state_reader=self._key_state_reader, deferred=deferred)
+        except Exception:
+            if owns_host:
+                primary_host.close()
+            raise
+        return _UnboundResultView(dialog, surface)
+
+    def _finish_unbound_view(self, candidate: _UnboundResultView) -> None:
+        surface = candidate.surface
+        surface.finish_deferred_build()
+        for widget in (surface.content_text, surface.follow_entry, surface.feedback_note):
+            install_ime_composition_font(widget, self._native_window_surface)
+
+    @staticmethod
+    def _mount_unbound_view(candidate: _UnboundResultView) -> None:
+        dialog = candidate.dialog
+        if not dialog.primary_surface_host.mount(dialog.primary_surface_lease, dialog):
+            raise RuntimeError("primary surface content could not be mounted")
+
+    def _start_standby_build(self, bounds: PopupBounds) -> StandbyBuild[_UnboundResultView]:
+        candidate = self._start_unbound_view(bounds=bounds, deferred=True)
+
+        def mount_and_layout() -> None:
+            self._mount_unbound_view(candidate)
+            candidate.dialog.layout_withdrawn_content()
+
+        return StandbyBuild(
+            candidate,
+            (
+                *(candidate.surface.build_next_step for _ in candidate.surface.pending_build_steps),
+                lambda: self._finish_unbound_view(candidate),
+                mount_and_layout,
+            ),
+            candidate.dialog.is_alive,
+            candidate.dialog.primary_surface_host.close,
         )
-        surface = BaseResultSurface(dialog, key_state_reader=self._key_state_reader)
+
+    def _build_unbound_view(
+        self, *,
+        bounds: PopupBounds | None,
+        primary_host: PrimarySurfaceHost | None,
+        primary_lease: PrimarySurfaceLease | None,
+        mount_primary_content: bool,
+    ) -> _UnboundResultView:
+        candidate = self._start_unbound_view(bounds=bounds, primary_host=primary_host, primary_lease=primary_lease)
+        try:
+            self._finish_unbound_view(candidate)
+            if mount_primary_content:
+                self._mount_unbound_view(candidate)
+        except Exception:
+            if primary_host is None:
+                candidate.dialog.primary_surface_host.close()
+            else:
+                candidate.dialog.canvas.destroy()
+            raise
+        return candidate
+
+    def _bind_view(self, session_id: str, candidate: _UnboundResultView) -> _SessionView:
+        dialog, surface = candidate.dialog, candidate.surface
+        dialog.bind_close_request(lambda sid=session_id: self._request_close(sid))
         view = _SessionView(dialog=dialog, surface=surface)
-        for name in ("content_text", "follow_entry", "feedback_note"):
-            widget = getattr(surface, name, None)
-            if widget is not None:
-                install_ime_composition_font(widget, self._native_window_surface)
-        surface.close_button.configure(
-            command=lambda sid=session_id: self._request_close(sid)
-        )
         surface.pin_button.configure(
             command=lambda sid=session_id: self._toggle_pin(sid)
         )
@@ -1129,6 +1130,7 @@ class ResultDialogPresenter:
             on_regenerate=lambda sid=session_id: self._regenerate(sid),
             on_refine=lambda sid=session_id: self._refine_voice_draft(sid),
             on_follow_up=lambda sid=session_id: self._toggle_follow_up(sid),
+            enable_bound_actions=False,
         )
         surface.bind_feedback_submit(
             lambda outcome, reason, note, save_case, sid=session_id, rendered=view: (
@@ -1144,9 +1146,72 @@ class ResultDialogPresenter:
                 else None
             )
         )
-        if primary_host is not None and show_on_create:
-            dialog.show()
         return view
+
+    def _create_view(
+        self,
+        session_id: str,
+        *,
+        bounds: PopupBounds | None = None,
+        show_on_create: bool = True,
+        primary_host: PrimarySurfaceHost | None = None,
+        primary_lease: PrimarySurfaceLease | None = None,
+        mount_primary_content: bool = True,
+    ) -> _SessionView:
+        started = monotonic()
+        candidate = self._build_unbound_view(
+            bounds=bounds, primary_host=primary_host, primary_lease=primary_lease,
+            mount_primary_content=mount_primary_content,
+        )
+        built = monotonic()
+        try:
+            view = self._bind_view(session_id, candidate)
+            if show_on_create:
+                view.dialog.show()
+        except Exception:
+            if primary_host is None:
+                candidate.dialog.primary_surface_host.close()
+            else:
+                candidate.dialog.canvas.destroy()
+            raise
+        view.build_ms = round((built - started) * 1000)
+        view.bind_ms = round((monotonic() - built) * 1000)
+        return view
+
+    def _take_standby_view(
+        self, workflow_id: str, *, show_on_create: bool,
+    ) -> tuple[_SessionView | None, StandbyOutcome]:
+        if self._standby is None:
+            return None, "disabled"
+        take = self._standby.take()
+        candidate = take.view
+        if candidate is None:
+            return None, take.outcome
+        started = monotonic()
+        host = candidate.dialog.primary_surface_host
+        try:
+            view = self._bind_view(workflow_id, candidate)
+            bounds, _ = self._popup_bounds()
+            view.dialog.resize(bounds.width, bounds.height, x=bounds.x, y=bounds.y)
+            if show_on_create and not view.dialog.show():
+                raise RuntimeError("standby result could not be shown")
+        except Exception as error:
+            host.close()
+            _LOGGER.error("Standby bind failed exception_type=%s", type(error).__name__)
+            return None, "invalidated"
+        view.bind_ms = round((monotonic() - started) * 1000)
+        view.standby_age_ms = take.age_ms
+        return view, take.outcome
+
+    @staticmethod
+    def _log_shown(snapshot: SessionSnapshot, view: _SessionView) -> None:
+        assert view.view_requested_at is not None
+        _LOGGER.info(
+            "Popup shown workflow_id=%s status=%s build_ms=%d standby=%s bind_ms=%d standby_age_ms=%s show_ms=%d",
+            snapshot.session_id, snapshot.status.value, view.build_ms, view.standby_outcome,
+            view.bind_ms, "none" if view.standby_age_ms is None else view.standby_age_ms,
+            round((monotonic() - view.view_requested_at) * 1000),
+        )
 
     def _configure_voice_control(self, snapshot: SessionSnapshot, view: _SessionView) -> None:
         global_projection = getattr(self, "_voice_projection", None)
@@ -1387,8 +1452,8 @@ class ResultDialogPresenter:
         view = self._views.get(session_id)
         if view is None or view.last_snapshot is None or view.last_snapshot.status is not SessionStatus.VOICE_REVIEW:
             return
-        view.voice_draft_editing = not view.voice_draft_editing
-        view.surface.set_voice_draft_editing(view.voice_draft_editing)
+        view.projection_state = replace(view.projection_state, voice_draft_editing=not view.projection_state.voice_draft_editing)
+        view.surface.set_voice_draft_editing(view.projection_state.voice_draft_editing)
         self._project_popup_context(session_id, view)
 
     def _navigate_back(self, session_id: str) -> None:
@@ -1422,87 +1487,10 @@ class ResultDialogPresenter:
 def _voice_draft_editing(view: _SessionView) -> bool | None:
     snapshot = view.last_snapshot
     return (
-        view.voice_draft_editing
+        view.projection_state.voice_draft_editing
         if snapshot is not None and snapshot.status is SessionStatus.VOICE_REVIEW
         else None
     )
-
-
-def _content_render_key(snapshot: SessionSnapshot) -> tuple[object, ...]:
-    """Only content-affecting state may replace the textbox and reset its scroll."""
-    if snapshot.status is SessionStatus.AWAITING_INPUT_CHOICE:
-        return (snapshot.status, snapshot.status_text, snapshot.input_recovery.recovery_id if snapshot.input_recovery is not None else None)
-    if snapshot.status == SessionStatus.FAILED:
-        return (snapshot.status, snapshot.content, snapshot.error)
-    if snapshot.status == SessionStatus.COMPLETED:
-        return (snapshot.status, snapshot.content, snapshot.presentation)
-    if snapshot.status == SessionStatus.STOPPED:
-        return (snapshot.status, snapshot.content, snapshot.status_text, snapshot.presentation)
-    return (snapshot.status, snapshot.content, snapshot.status_text, snapshot.presentation)
-
-
-def workflow_render_patch(previous: SessionSnapshot | None, current: SessionSnapshot) -> WorkflowRenderPatch:
-    if previous is None:
-        return WorkflowRenderPatch(True, True, True, True, True)
-    previous_step = _displayed_step_id(previous)
-    current_step = _displayed_step_id(current)
-    return WorkflowRenderPatch(
-        header=(
-            previous.pinned,
-            previous.title,
-            previous.source_preview,
-            previous.model,
-            previous.can_navigate_back,
-            previous.action_feedback_contract,
-            previous.input_source,
-        ) != (
-            current.pinned,
-            current.title,
-            current.source_preview,
-            current.model,
-            current.can_navigate_back,
-            current.action_feedback_contract,
-            current.input_source,
-        ),
-        content=_content_render_key(previous) != _content_render_key(current),
-        actions=previous.available_actions != current.available_actions,
-        feedback=(
-            previous_step,
-            previous.action_feedback_contract,
-            previous.feedback_state,
-            previous.feedback_message,
-            previous.status == SessionStatus.COMPLETED,
-        ) != (
-            current_step,
-            current.action_feedback_contract,
-            current.feedback_state,
-            current.feedback_message,
-            current.status == SessionStatus.COMPLETED,
-        ),
-        visual_state=(
-            previous.speaking,
-            previous.voice_capture_id,
-            previous.voice_capture_phase,
-            previous.voice_audio_level,
-            previous.voice_silence_detected,
-            previous.voice_status_text,
-            previous.voice_follow_up_insertion,
-        ) != (
-            current.speaking,
-            current.voice_capture_id,
-            current.voice_capture_phase,
-            current.voice_audio_level,
-            current.voice_silence_detected,
-            current.voice_status_text,
-            current.voice_follow_up_insertion,
-        ),
-    )
-
-
-def _displayed_step_id(snapshot: SessionSnapshot) -> str | None:
-    if 0 <= snapshot.displayed_step_index < len(snapshot.steps):
-        return snapshot.steps[snapshot.displayed_step_index].step_id
-    return None
 
 
 def _has_only_popup_shortcut_modifiers(event: object | None) -> bool:

@@ -23,6 +23,7 @@ class AppSettings:
     system_prompt: str
     entry_panel_enabled: bool = False
     selection_uia_standby: bool = True
+    result_popup_standby: bool = False
 
 
 @dataclass(frozen=True)

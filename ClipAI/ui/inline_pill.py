@@ -11,7 +11,7 @@ from ClipAI.core.models import DisplayMetrics
 from ClipAI.core.ports import DisplayMetricsReader, NativeWindowSurface
 from ClipAI.core.voice import InlineDictationView
 from ClipAI.ui import voice_visuals as visuals
-from ClipAI.ui.dialog_lifecycle import DialogLifecycle
+from ClipAI.ui.dialog_lifecycle import DialogLifecycle, owned_window_is_open
 
 
 @dataclass(frozen=True)
@@ -224,6 +224,9 @@ class InlinePill:
         if hover != self._hover:
             self._hover = hover
             self._draw()
+
+    def is_open(self) -> bool:
+        return owned_window_is_open(self._window)
 
     def close(self) -> None:
         self._backdrop = None

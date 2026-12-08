@@ -130,6 +130,7 @@ class VoiceInputRuntimeModule:
             return False
         if admission.kind == "continue":
             return True
+        self._timing.begin_press(command.press_id)
         if admission.kind in {"voice_review", "follow_up"}:
             assert admission.target is not None
             frozen = admission.target
@@ -170,6 +171,7 @@ class VoiceInputRuntimeModule:
         return VoiceDraftTarget(workflow_id, 0, target, 0, 0)
 
     def handle_shortcut_ended(self, command: ShortcutPressEnded) -> bool:
+        self._timing.discard_press(command.press_id)
         self._cancel_mic_hold(command.press_id)
         armed = self._pending_presses.pop(command.press_id, None) is not None
         capturing = command.press_id in self._capturing_presses
@@ -421,9 +423,11 @@ class VoiceInputRuntimeModule:
         self._cancel_mic_hold(press_id)
         target = self._pending_presses.pop(press_id, None)
         if target is None:
+            self._timing.discard_press(press_id)
             return False
         transition = self._controller.request_capture_for_press(press_id, target)
         if transition.ignored:
+            self._timing.discard_press(press_id)
             return False
         self._capturing_presses.add(press_id)
         self._execute(transition)
@@ -449,6 +453,7 @@ class VoiceInputRuntimeModule:
         for press_id in tuple(self._hold_timers):
             self._cancel_mic_hold(press_id)
         self._pending_presses.clear()
+        self._timing.clear_presses()
 
     def _execute(self, transition: VoiceTransition) -> None:
         self._timing.observe(transition.projection)
@@ -506,6 +511,7 @@ class VoiceInputRuntimeModule:
             else:
                 self._dispatch(VoiceDisableShutdownCompleted(effect.disable_id))
         elif isinstance(effect, StartVoiceCapture):
+            self._timing.capture_started(effect.capture_id)
             self._engine.start_capture(effect.capture_id, effect.language, sequence_start=effect.sequence_start)
         elif isinstance(effect, StopVoiceCaptureEffect):
             self._engine.stop_capture(effect.capture_id)

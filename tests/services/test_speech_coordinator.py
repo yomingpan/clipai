@@ -4,7 +4,7 @@ from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest
 
 import pytest
 
-from ClipAI.core.errors import CancelledError, InputError
+from ClipAI.core.errors import CancelledError, InputError, SpeechUnavailableError
 from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
 
 
@@ -70,7 +70,7 @@ class Tracker:
         return handle
 
 
-def make_coordinator(*, clipboard="clipboard", selection="selected", speech=None, tracker=None, speech_rate=None):
+def make_coordinator(*, clipboard="clipboard", selection="selected", speech=None, tracker=None, speech_rate=None, **options):
     clipboard_reader = Reader(clipboard)
     selection_reader = Reader(selection)
     speech = speech or Speech()
@@ -82,6 +82,7 @@ def make_coordinator(*, clipboard="clipboard", selection="selected", speech=None
         voice_selector=SpeechVoiceSelector("en-GB-TestVoice"),
         operation_tracker=tracker,
         speech_rate=speech_rate,
+        **options,
     )
     return coordinator, clipboard_reader, selection_reader, speech, tracker
 
@@ -222,6 +223,30 @@ def test_speech_error_is_propagated_after_one_retry_without_recapturing_input() 
     assert selection.calls == 1
     assert [request.text for request in speech.requests] == ["selected", "selected"]
     assert tracker.calls == []
+
+
+@pytest.mark.parametrize("reason", ["failed", "network", "no_audio", "rate_limited"])
+def test_only_rate_limited_speech_waits_and_only_before_the_retry(reason):
+    waits = []
+    speech = Speech(SpeechUnavailableError(reason))
+    coordinator, *_ = make_coordinator(
+        speech=speech, rate_limit_backoff=lambda token: waits.append(token),
+    )
+    with pytest.raises(SpeechUnavailableError):
+        coordinator.create_job(clipboard_only=False).run()
+    assert waits == ([speech.requests[0].cancellation] if reason == "rate_limited" else [])
+    assert len(speech.requests) == 2
+
+
+def test_cancellation_while_waiting_for_rate_limit_prevents_retry():
+    speech = Speech(SpeechUnavailableError("rate_limited"))
+    coordinator, *_ = make_coordinator(
+        speech=speech, rate_limit_backoff=lambda _token: coordinator.cancel_operation(job.operation_id),
+    )
+    job = coordinator.create_job(clipboard_only=False)
+    with pytest.raises(CancelledError):
+        job.run()
+    assert len(speech.requests) == 1
 
 
 @pytest.mark.parametrize("meaning", ["**開胃菜**", "前菜のことです。"])

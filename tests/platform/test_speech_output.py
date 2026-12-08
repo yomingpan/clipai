@@ -77,8 +77,11 @@ def test_success_then_403_still_falls_back_to_import_time_legacy_endpoint(monkey
     assert calls == [speech.EDGE_TTS_WSS_URL, speech.EDGE_TTS_WSS_URL, speech.LEGACY_EDGE_TTS_WSS_URL]
 
 
-@pytest.mark.parametrize("status", [401, 429, 500, None])
-def test_non_403_speech_failure_does_not_fall_back(monkeypatch, status):
+@pytest.mark.parametrize("status, attempts, reason", [
+    (401, 1, "failed"), (403, 2, "failed"), (429, 2, "rate_limited"),
+    (500, 1, "failed"), (None, 1, "failed"),
+])
+def test_speech_endpoint_failures_are_classified_without_leaking_details(monkeypatch, status, attempts, reason):
     original = edge_communicate.WSS_URL
     calls = []
     class Failure(Exception):
@@ -89,9 +92,12 @@ def test_non_403_speech_failure_does_not_fall_back(monkeypatch, status):
         calls.append(url)
         raise error
     install_fake_speech(monkeypatch, save)
-    with pytest.raises(Failure):
+    with pytest.raises(RuntimeError) as caught:
         EdgeSpeechOutput(voice="default").speak(SpeechRequest("fixture", None, CancellationToken()))
-    assert len(calls) == 1
+    assert caught.value.reason == reason
+    assert caught.value.code == "speech.unavailable"
+    assert caught.value.__cause__ is error
+    assert len(calls) == attempts
     assert edge_communicate.WSS_URL == original
 
 

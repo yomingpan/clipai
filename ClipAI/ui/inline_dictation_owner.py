@@ -43,6 +43,9 @@ class InlineDictationInterfaceOwner:
         self._window = window
         window.show()
 
+    def is_open(self) -> bool:
+        return self._window is not None and self._window.is_open()
+
     def present_inline_dictation(self, view: InlineDictationView) -> None:
         window = self._window
         if window is None or window.interaction_id != view.interaction_id:

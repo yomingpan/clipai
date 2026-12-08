@@ -165,6 +165,23 @@ class GuidanceStore:
         self.preferences = preferences
 
 
+@pytest.mark.parametrize("has_text", [False, True])
+def test_provider_latency_records_only_invocation_metadata(caplog, has_text):
+    caplog.set_level("INFO", logger="clipai.provider_latency")
+    class Provider:
+        async def execute(self, request, cancellation, *, stream):
+            yield LLMCompleted(LLMResult(text="private output" if has_text else "", provider="fake", model=request.model))
+
+    run_invocation(workflow(FakeClipboard("private clipboard"), FakeSelection("private input")),
+                   invocation_id="measure-1", provider=Provider())
+    records = [record.getMessage() for record in caplog.records if record.name == "clipai.provider_latency"]
+    assert len(records) == 1
+    assert "invocation_id=measure-1 provider=fake stream=" in records[0]
+    assert ("first_text_ms=none" in records[0]) is not has_text
+    assert "total_ms=" in records[0]
+    assert "private" not in records[0]
+
+
 def test_first_successful_feedback_recipe_projects_guidance_once() -> None:
     store = GuidanceStore()
     guidance = UserPreferencesCoordinator(store)

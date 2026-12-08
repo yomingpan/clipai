@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import math
 import tkinter as tk
 import tkinter.font as tkfont
@@ -796,8 +797,12 @@ class BaseDialog:
         primary_surface_host: PrimarySurfaceHost | None = None,
         primary_surface_lease: PrimarySurfaceLease | None = None,
         mount_primary_content: bool = True,
+        unbound: bool = False,
     ) -> None:
         del track_dialog_state
+        if unbound and on_close_request is not None:
+            raise ValueError("unbound dialog cannot have a close callback")
+        self._unbound = unbound
         self.pending_tasks: list[str] = []
         self._valid = True
         self.width = width
@@ -837,14 +842,9 @@ class BaseDialog:
             self._painter.draw(idle_color)
 
             self.surface = tk.Frame(self.canvas, bg=surface_color, bd=0, highlightthickness=0)
-            self._surface_window = self.canvas.create_window(
-                surface_inset,
-                surface_inset,
-                anchor="nw",
-                window=self.surface,
-                width=max(1, width - surface_inset * 2),
-                height=max(1, height - surface_inset * 2),
-            )
+            # Canvas window items defer child sizing until the canvas maps.
+            # Place the child so Tk can lay out the withdrawn surface.
+            self._place_surface(width, height, surface_inset)
             self.canvas.bind("<Configure>", self._on_canvas_configure, add="+")
             self.main_frame = self.surface
 
@@ -861,7 +861,7 @@ class BaseDialog:
             if mount_primary_content:
                 if not primary_surface_host.mount(primary_surface_lease, self):
                     raise RuntimeError("primary surface content could not be mounted")
-                if show_on_create:
+                if show_on_create and not self._unbound:
                     primary_surface_host.show(primary_surface_lease)
         except Exception:
             self._valid = False
@@ -910,6 +910,8 @@ class BaseDialog:
 
     def show(self) -> bool:
         """Reveal a fully built dialog after a withdrawn construction."""
+        if self._unbound:
+            return False
         return self._primary_surface_host.show(self._primary_surface_lease)
 
     def current_bounds(self) -> PopupBounds | None:
@@ -960,6 +962,8 @@ class BaseDialog:
         self,
         visibility: Literal["hidden", "visible_activate", "visible_no_activate"],
     ) -> bool:
+        if self._unbound:
+            return False
         return self._primary_surface_host.apply_visibility(visibility)
 
     def native_owns_foreground(self) -> bool:
@@ -972,8 +976,20 @@ class BaseDialog:
     def _hide_from_task_switcher(self) -> bool:
         return self._primary_surface_host.hide_from_task_switcher()
 
+    @property
+    def is_unbound(self) -> bool:
+        return self._unbound
+
+    def bind_close_request(self, callback: Callable[[], None]) -> None:
+        if not self._unbound:
+            raise RuntimeError("dialog already bound")
+        self._on_close_request = callback
+        self._unbound = False
+
     def request_close(self) -> str | None:
         """Emit the semantic close request; only the presenter destroys views."""
+        if self._unbound:
+            return "break"
         if not self.is_primary_content_mounted():
             return None
         if self._on_close_request is not None:
@@ -992,8 +1008,16 @@ class BaseDialog:
         self._primary_surface_host.resize(width, height, x=x, y=y)
 
     def _on_canvas_configure(self, event) -> None:
-        actual_width = max(1, int(event.width))
-        actual_height = max(1, int(event.height))
+        self._layout_surface(int(event.width), int(event.height))
+
+    def layout_withdrawn_content(self) -> None:
+        self.root.update_idletasks()
+        self._layout_surface(self.canvas.winfo_width(), self.canvas.winfo_height())
+        self.root.update_idletasks()
+
+    def _layout_surface(self, width: int, height: int) -> None:
+        actual_width = max(1, width)
+        actual_height = max(1, height)
         width_scale = actual_width / self.width if self.width else 1.0
         height_scale = actual_height / self.height if self.height else 1.0
         observed_scale = max(0.1, min(width_scale, height_scale))
@@ -1006,13 +1030,11 @@ class BaseDialog:
             radius=corner_radius,
             inset=border_inset,
         )
-        self.canvas.coords(self._surface_window, surface_inset, surface_inset)
-        self.canvas.itemconfigure(
-            self._surface_window,
-            width=max(1, actual_width - surface_inset * 2),
-            height=max(1, actual_height - surface_inset * 2),
-        )
+        self._place_surface(actual_width, actual_height, surface_inset)
         self._flash_controller.redraw()
+
+    def _place_surface(self, width: int, height: int, inset: int) -> None:
+        self.surface.place(x=inset, y=inset, width=max(1, width - inset * 2), height=max(1, height - inset * 2))
 
     def run_dialog(self) -> None:
         self.lifecycle.run_dialog()
@@ -1044,6 +1066,11 @@ class _Tooltip:
     def _show(self) -> None:
         self._job = None
         if self._window is not None or (self._can_show is not None and not self._can_show()):
+            return
+        try:
+            if not self.widget.winfo_viewable():
+                return
+        except tk.TclError:
             return
         x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 8
@@ -1206,6 +1233,7 @@ class StandardResultActions:
                 width=24,
                 tooltip=spec.tooltip,
                 overflow=spec.slot_id in {"paste", "archive", "regenerate", "refine"},
+                state="disabled",
             )
             for spec in STANDARD_RESULT_ACTIONS
         }
@@ -1220,14 +1248,18 @@ class StandardResultActions:
         on_regenerate: Callable[[], None] | None = None,
         on_refine: Callable[[], None] | None = None,
         on_follow_up: Callable[[], None] | None = None,
+        enable_bound_actions: bool = True,
     ) -> None:
-        self._set_command("speaker", on_speak)
-        self._set_command("copy", on_copy)
-        self._set_command("paste", on_paste)
-        self._set_command("archive", on_archive)
-        self._set_command("regenerate", on_regenerate)
-        self._set_command("refine", on_refine)
-        self._set_command("follow_up", on_follow_up)
+        commands: dict[ResultActionId, Callable[[], None] | None] = {
+            "speaker": on_speak, "copy": on_copy, "paste": on_paste, "archive": on_archive,
+            "regenerate": on_regenerate, "refine": on_refine, "follow_up": on_follow_up,
+        }
+        for slot_id, command in commands.items():
+            self._buttons[slot_id].configure(command=command)
+            self._has_command[slot_id] = command is not None
+            if enable_bound_actions:
+                self._baseline_enabled[slot_id] = command is not None
+            self._apply_enabled(slot_id)
 
     def set_speaker_active(self, active: bool) -> None:
         self._set_active("speaker", active)
@@ -1262,19 +1294,16 @@ class StandardResultActions:
             self._baseline_enabled[slot_id] = slot_id in available
             self._apply_enabled(slot_id)
 
-    def _set_command(self, slot_id: ResultActionId, command: Callable[[], None] | None) -> None:
-        self._buttons[slot_id].configure(command=command)
-        self._has_command[slot_id] = command is not None
-        self._baseline_enabled[slot_id] = command is not None
-        self._apply_enabled(slot_id)
-
     def _apply_enabled(self, slot_id: ResultActionId) -> None:
         enabled = (
             self._has_command[slot_id]
             and self._baseline_enabled[slot_id]
             and self._operation_enabled[slot_id]
         )
-        self._buttons[slot_id].configure(state="normal" if enabled else "disabled")
+        state = "normal" if enabled else "disabled"
+        button = self._buttons[slot_id]
+        if button.cget("state") != state:
+            button.configure(state=state)
 
     def _set_active(self, slot_id: ResultActionId, active: bool) -> None:
         spec = self._specs[slot_id]
@@ -1446,7 +1475,11 @@ class _SpeechSpeedButton(_PopupActionButton):
 
 
 class BaseResultSurface:
-    def __init__(self, dialog: BaseDialog, *, key_state_reader: KeyboardStateReader = lambda _token: None) -> None:
+    def __init__(
+        self, dialog: BaseDialog, *,
+        key_state_reader: KeyboardStateReader = lambda _token: None,
+        deferred: bool = False,
+    ) -> None:
         self.dialog = dialog
         self.root = dialog.surface
         self.root.grid_columnconfigure(0, weight=1)
@@ -1472,8 +1505,20 @@ class BaseResultSurface:
         self._keyboard_confirm = KeyboardConfirmGate(
             key_down_reader=lambda: key_state_reader("enter") is not False,
         )
-        self._build()
-        self._install_keyboard_confirm()
+        self.pending_build_steps = deque(self._build_steps())
+        self._keyboard_confirm_installed = False
+        if not deferred:
+            self.finish_deferred_build()
+
+    def build_next_step(self) -> None:
+        self.pending_build_steps.popleft()()
+
+    def finish_deferred_build(self) -> None:
+        while self.pending_build_steps:
+            self.build_next_step()
+        if not self._keyboard_confirm_installed:
+            self._install_keyboard_confirm()
+            self._keyboard_confirm_installed = True
 
     @staticmethod
     def _descendant(widget: object, parent: object) -> bool:
@@ -1504,17 +1549,43 @@ class BaseResultSurface:
             if accepted and self._clipboard_available():
                 self._choose_clipboard()
             return "break" if self._clipboard_available() else None
+        interpreter_root = self.root._root()
+        commands: list[tuple[str, str]] = []
+        focus_job: str | None = None
+
+        def refresh_focus():
+            nonlocal focus_job
+            focus_job = None
+            self._refresh_keyboard_focus()
+
+        def focus_changed(_event):
+            nonlocal focus_job
+            if focus_job is None:
+                focus_job = self.root.after_idle(refresh_focus)
+
+        def cleanup(event):
+            if event.widget is not self.root:
+                return
+            if focus_job is not None:
+                self.root.after_cancel(focus_job)
+            for sequence, funcid in commands:
+                try:
+                    interpreter_root.unbind_class(tag, sequence)
+                    interpreter_root.deletecommand(funcid)
+                except tk.TclError:
+                    pass
+
+        self.root.bind("<Destroy>", cleanup, add="+")
         for sequence in sequences:
-            callback = press if "KeyPress" in sequence else release if "KeyRelease" in sequence else lambda _event: self.dialog.root.after_idle(self._refresh_keyboard_focus)
-            self.root.bind_class(tag, sequence, callback)
+            callback = press if "KeyPress" in sequence else release if "KeyRelease" in sequence else focus_changed
+            commands.append((sequence, self.root.bind_class(tag, sequence, callback)))
+
         def attach(widget):
             widget.bindtags((tag, *widget.bindtags()))
-            for child in widget.winfo_children(): attach(child)
+            for child in widget.winfo_children():
+                attach(child)
+
         attach(self.root)
-        def cleanup(event):
-            if event.widget is self.root:
-                for sequence in sequences: self.root.unbind_class(tag, sequence)
-        self.root.bind("<Destroy>", cleanup, add="+")
 
     def _clipboard_available(self) -> bool:
         model = self._last_model
@@ -1647,7 +1718,13 @@ class BaseResultSurface:
             self._hide_action_guidance_hint()
         self._last_model = model
 
-    def _build(self) -> None:
+    def _build_steps(self) -> tuple[Callable[[], None], ...]:
+        return (
+            self._build_header, self._build_actions, self._build_content,
+            self._build_footer, self._build_feedback, self._build_follow_up,
+        )
+
+    def _build_header(self) -> None:
         self.header = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.header.grid(row=0, column=0, sticky="ew", padx=9, pady=(3, 0))
         self.header.grid_columnconfigure(0, weight=1)
@@ -1705,7 +1782,7 @@ class BaseResultSurface:
             hover_color="#3A3A3A",
             text_color="#8A8A8A",
             font=ctk.CTkFont(family=ACTION_ICON_FONT_FAMILY, size=10, weight="bold"),
-            command=self.dialog.close,
+            command=self.dialog.request_close,
         )
         self.close_button.pack(side="left", padx=(0, 4))
         self.pin_button = ctk.CTkButton(
@@ -1718,12 +1795,13 @@ class BaseResultSurface:
             hover_color="#3A3A3A",
             text_color="#8A8A8A",
             font=ctk.CTkFont(family=ACTION_ICON_FONT_FAMILY, size=10),
-            command=self.toggle_pin,
+            command=None if self.dialog.is_unbound else self.toggle_pin,
         )
         self.pin_button.pack(side="left")
         self._pin_tooltip = _Tooltip(self.pin_button, "Keep open (Ctrl+E or double-click header)", self.dialog.lifecycle)
         self.dialog.enable_drag(self.header, self.title_area, self.title_label)
 
+    def _build_actions(self) -> None:
         self.actions = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.actions.grid(row=1, column=0, sticky="ew", padx=9, pady=(0, 0))
         self.overflow_actions = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
@@ -1768,6 +1846,7 @@ class BaseResultSurface:
             self.dialog.lifecycle,
         )
 
+    def _build_content(self) -> None:
         self.source_label = ctk.CTkLabel(
             self.root,
             text="",
@@ -1814,6 +1893,7 @@ class BaseResultSurface:
         self.content_text._on_scaling_changed = self._reapply_list_indents
         self._editable_content_changed: Callable[[str], None] | None = None
 
+    def _build_footer(self) -> None:
         self.footer = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.inline_audio = {}
         self.audio_speed_button = self.add_action_slot(
@@ -1860,6 +1940,7 @@ class BaseResultSurface:
         )
         self.model_label.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
+    def _build_feedback(self) -> None:
         self.feedback_frame = ctk.CTkFrame(
             self.root,
             fg_color="#252525",
@@ -1905,7 +1986,7 @@ class BaseResultSurface:
             )
             button.pack(side="left", padx=(0, 5))
             self.feedback_buttons.append(button)
-        self.feedback_save_case = tk.BooleanVar(value=False)
+        self.feedback_save_case = tk.BooleanVar(master=self.root, value=False)
         self.feedback_case_checkbox = ctk.CTkCheckBox(
             self.feedback_frame,
             text="保留這次案例（包含原文與結果）",
@@ -1959,6 +2040,7 @@ class BaseResultSurface:
         # reduce the canonical result area's height.
         self.dialog.root.bind("<Escape>", self._handle_escape)
 
+    def _build_follow_up(self) -> None:
         self.follow_row = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.follow_row.grid_columnconfigure(0, weight=1)
         self.follow_entry = ctk.CTkEntry(
@@ -2226,6 +2308,7 @@ class BaseResultSurface:
         on_regenerate: Callable[[], None] | None = None,
         on_refine: Callable[[], None] | None = None,
         on_follow_up: Callable[[], None] | None = None,
+        enable_bound_actions: bool = True,
     ) -> None:
         self.standard_actions.configure(
             on_speak=on_speak,
@@ -2235,6 +2318,7 @@ class BaseResultSurface:
             on_regenerate=on_regenerate,
             on_refine=on_refine,
             on_follow_up=on_follow_up,
+            enable_bound_actions=enable_bound_actions,
         )
 
     def _set_available_actions(self, enabled_actions: tuple[str, ...]) -> None:
@@ -2352,6 +2436,7 @@ class BaseResultSurface:
         side: Literal["left", "right"] = "left",
         padx: tuple[int, int] = (0, 5),
         button_type: Callable[..., _PopupActionButton] | None = None,
+        state: Literal["normal", "disabled"] = "normal",
     ) -> ctk.CTkButton:
         button = (button_type or _PopupActionButton)(
             self.overflow_actions if overflow else self.actions,
@@ -2367,6 +2452,7 @@ class BaseResultSurface:
                 size=10,
             ),
             command=command,
+            state=state,
         )
         button.pack(side=side, padx=padx)
         if tooltip:
@@ -2550,6 +2636,7 @@ class BaseResultSurface:
                 pass
 
     def set_presentation_document(self, document: PresentationDocument) -> None:
+        scroll_top = self.content_text.yview()[0]
         self._editable_content_changed = None
         self.content_text.configure(state="normal")
         self.content_text.delete("1.0", "end")
@@ -2567,6 +2654,9 @@ class BaseResultSurface:
             insert_display_text(self.content_text, "end", document.fallback_text, "body")
         self._rendered_content = RenderedContent.from_plan(document, plan)
         self.content_text.configure(state="disabled")
+        if scroll_top:
+            self.content_text.update_idletasks()
+            self.content_text.yview_moveto(scroll_top)
 
     def _reapply_list_indents(self) -> None:
         for tag, prefix in self._list_indent_prefixes.items():

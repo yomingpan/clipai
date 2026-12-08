@@ -1102,6 +1102,26 @@ def test_push_to_talk_invoked_event_never_reaches_the_action_shortcut_resolver()
     assert view.snapshots == []
 
 
+def test_runtime_activity_counts_accepted_work_and_push_to_talk_presses():
+    from ClipAI.core.commands import ShortcutPressEnded, ShortcutPressStarted
+
+    runtime, *_ = make_runtime(include_voice_input=True)
+    press = ShortcutPressId(1)
+    runtime.enqueue(ShortcutPressStarted(press, "voice_input"))
+    assert runtime.activity.current().queue_depth == 1
+    runtime.drain_commands()
+    active = runtime.activity.current()
+    assert active.shortcut_press_active and active.queue_depth == 0
+    assert runtime.activity.current() == active
+    runtime.enqueue(ShortcutPressEnded(press, "voice_input", "released"))
+    runtime.drain_commands()
+    assert not runtime.activity.current().shortcut_press_active
+    runtime.stop()
+    stopped = runtime.activity.current()
+    runtime.enqueue(ShortcutPressStarted(press, "voice_input"))
+    assert runtime.activity.current() == stopped
+
+
 class FakeActionFeedback:
     def __init__(self) -> None:
         self.calls = []
@@ -2953,6 +2973,42 @@ def test_speech_runs_as_supervised_output_and_can_stop() -> None:
     work()
     assert outputs.spoken == ["speak me"]
     assert controller.snapshot.speaking is False
+
+
+@pytest.mark.parametrize("global_speech", [False, True])
+def test_typed_speech_failure_settles_and_only_notifies_for_global_speech(global_speech, monkeypatch):
+    from ClipAI.core.errors import SpeechUnavailableError
+
+    error = SpeechUnavailableError("network")
+
+    def fail():
+        raise error
+
+    notifier = Notifier()
+    if global_speech:
+        coordinator = GlobalSpeech()
+        monkeypatch.setattr(coordinator, "create_job", lambda **_: TextSpeechJob("tts", "global", "", fail))
+        runtime, view, supervisor, *_ = make_runtime(speech_coordinator=coordinator, notifier=notifier)
+        runtime.enqueue(SpeakSelectionOrClipboard())
+        task = "speech:tts"
+    else:
+        runtime, view, supervisor, *_ = make_runtime(notifier=notifier)
+        runtime.enqueue(StartAction("a", "short"))
+        runtime.drain_commands()
+        workflow_id = view.snapshots[-1].session_id
+        controller = workflow(view, workflow_id)
+        controller._snapshot = controller.snapshot.evolve(content="speak me")
+        create = view.speech_coordinator.create_text_job
+        monkeypatch.setattr(view.speech_coordinator, "create_text_job", lambda **kwargs: replace(create(**kwargs), run=fail))
+        runtime.enqueue(ToggleSpeech(workflow_id, operation_id="popup-speech"))
+        task = "popup-speech"
+    runtime.drain_commands()
+    supervisor.work[task]()
+    assert [result.state for result in view.output_results] == ["pending", "failed"]
+    assert view.output_results[-1].error.message == str(error)
+    assert notifier.messages == ([("ClipAI 朗讀", str(error))] if global_speech else [])
+    if not global_speech:
+        assert not controller.snapshot.speaking
 
 
 def test_global_speech_shortcut_stops_popup_speech_and_resets_speaker_state() -> None:

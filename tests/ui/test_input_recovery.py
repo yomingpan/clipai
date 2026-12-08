@@ -77,7 +77,7 @@ def test_real_popup_recovery_button_is_read_only_and_resumes_without_rebuilding(
 
 
 def test_coalesced_new_recovery_replaces_old_guidance_even_when_message_is_equal():
-    from ClipAI.ui.result_dialog import workflow_render_patch
+    from ClipAI.core.workflow_view_projection import workflow_render_patch
     old = recovery_snapshot()
     current = replace(
         old, revision=4,

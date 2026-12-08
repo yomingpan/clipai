@@ -87,6 +87,17 @@ def atomic_write_json(path: str | Path, payload: object) -> None:
     atomic_write_bytes(path, content)
 
 
+def replace_with_transient_lock_retry(source: Path, destination: Path) -> None:
+    for attempt in range(5):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32} or attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
 def atomic_write_bytes(path: str | Path, content: bytes) -> None:
     destination = Path(path).resolve()
     native_path(destination.parent).mkdir(parents=True, exist_ok=True)
@@ -98,7 +109,7 @@ def atomic_write_bytes(path: str | Path, content: bytes) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(native_path(temporary), native_path(destination))
+        replace_with_transient_lock_retry(native_path(temporary), native_path(destination))
     finally:
         try:
             native_path(temporary).unlink(missing_ok=True)
@@ -139,7 +150,7 @@ def atomic_write_verified_chunks(
             os.fsync(handle.fileno())
         if written != expected_size or digest.hexdigest() != expected_sha256:
             raise ManagedUpdateFileError("stream identity does not match")
-        os.replace(native_path(temporary), native_path(destination))
+        replace_with_transient_lock_retry(native_path(temporary), native_path(destination))
         return destination
     except ManagedUpdateFileError:
         raise
@@ -247,7 +258,7 @@ def write_prefixed_zip(
                 info.compress_type = ZIP_DEFLATED
                 info.external_attr = 0o100644 << 16
                 archive.writestr(info, content)
-        os.replace(native_path(temporary), native_path(destination))
+        replace_with_transient_lock_retry(native_path(temporary), native_path(destination))
     finally:
         try:
             native_path(temporary).unlink(missing_ok=True)
@@ -333,7 +344,7 @@ def _extract_member_atomically(archive: ZipFile, member: ZipInfo, destination: P
             os.fsync(target.fileno())
         if written != member.file_size:
             raise ManagedUpdateFileError("archive member size does not match")
-        os.replace(native_path(temporary), native_path(output))
+        replace_with_transient_lock_retry(native_path(temporary), native_path(output))
     finally:
         try:
             native_path(temporary).unlink(missing_ok=True)
@@ -351,7 +362,7 @@ def _copy_file_atomically(source: Path, destination: Path) -> None:
                 target.write(chunk)
             target.flush()
             os.fsync(target.fileno())
-        os.replace(native_path(temporary), native_path(output))
+        replace_with_transient_lock_retry(native_path(temporary), native_path(output))
     finally:
         try:
             native_path(temporary).unlink(missing_ok=True)

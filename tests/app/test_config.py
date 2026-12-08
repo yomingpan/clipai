@@ -23,6 +23,20 @@ def test_selection_standby_is_enabled_by_default_and_can_be_disabled(tmp_path, c
     assert app.selection_uia_standby is expected
 
 
+@pytest.mark.parametrize("configured,expected", [(None, False), (False, False), (True, True)])
+def test_result_popup_standby_defaults_off_and_accepts_explicit_values(tmp_path, configured, expected):
+    import yaml
+
+    payload = yaml.safe_load(Path("config/config.yaml").read_text(encoding="utf-8"))
+    payload["app"].pop("result_popup_standby", None)
+    if configured is not None:
+        payload["app"]["result_popup_standby"] = configured
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    app, *_ = load_app_config(path)
+    assert app.result_popup_standby is expected
+
+
 def test_config_bundle_loads_typed_provider_and_action_settings() -> None:
     bundle = load_config_bundle()
 

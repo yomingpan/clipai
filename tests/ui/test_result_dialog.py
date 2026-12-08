@@ -12,7 +12,8 @@ from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCaptureId, VoiceCapture
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface, _VoiceWaveIndicator
 from ClipAI.ui.inline_dictation_owner import InlineDictationInterfaceOwner
 from ClipAI.ui.popup_control import PopupControlRegistered, PopupControlShown, PopupOwnedDialogOpened, ToolkitFocusEntered
-from ClipAI.ui.result_dialog import LatestSnapshotMailbox, ResultDialogPresenter, _SessionView, _content_render_key, _voice_status_word, workflow_render_patch
+from ClipAI.ui.result_dialog import LatestSnapshotMailbox, ResultDialogPresenter, _SessionView, _voice_status_word
+from ClipAI.core.workflow_view_projection import content_render_key, workflow_render_patch
 
 
 def test_late_inline_refinement_cannot_close_a_newer_window() -> None:
@@ -675,7 +676,7 @@ def test_closed_snapshot_cleanup_is_idempotent() -> None:
 def test_stopped_snapshot_has_distinct_content_render_key() -> None:
     snapshot = SessionSnapshot("s1", 1, SessionStatus.STOPPED, "a", "A", "model", status_text="Stopped")
 
-    assert _content_render_key(snapshot) == (SessionStatus.STOPPED, "", "Stopped", None)
+    assert content_render_key(snapshot) == (SessionStatus.STOPPED, "", "Stopped", None)
 
 
 def test_latest_snapshot_mailbox_coalesces_each_workflow_to_highest_revision() -> None:
@@ -772,8 +773,7 @@ def test_m0_guidance_is_completed_only_and_deduplicated_per_displayed_step() -> 
     view.last_snapshot = previous
     view.step_id = step.step_id
     view.content = previous.content
-    view.rendered_content_key = _content_render_key(previous)
-    view.flashed_completion_keys.add(step.step_id)
+    view.projection_state = replace(view.projection_state, flashed_completion_keys=frozenset({step.step_id}))
 
     presenter._apply(replace(previous, revision=2, show_guidance_hint=True))
     presenter._apply(replace(previous, revision=3, show_guidance_hint=True))
@@ -1031,7 +1031,7 @@ def test_shortcut_started_voice_follow_up_immediately_opens_the_review_field() -
     view.revision = previous.revision
     view.last_snapshot = previous
     view.content = previous.content
-    view.flashed_completion_keys.add(previous.content)
+    view.projection_state = replace(view.projection_state, flashed_completion_keys=frozenset({previous.content}))
 
     presenter._apply(previous.evolve(
         voice_capture_id=VoiceCaptureId("capture-1"),
@@ -1059,7 +1059,7 @@ def test_shortcut_started_voice_follow_up_can_submit_its_reviewed_text() -> None
     view.revision = previous.revision
     view.last_snapshot = previous
     view.content = previous.content
-    view.flashed_completion_keys.add(previous.content)
+    view.projection_state = replace(view.projection_state, flashed_completion_keys=frozenset({previous.content}))
 
     presenter._apply(previous.evolve(
         voice_capture_id=VoiceCaptureId("capture-1"),
@@ -1090,7 +1090,7 @@ def test_shortcut_started_voice_follow_up_can_submit_with_enter() -> None:
     view.revision = previous.revision
     view.last_snapshot = previous
     view.content = previous.content
-    view.flashed_completion_keys.add(previous.content)
+    view.projection_state = replace(view.projection_state, flashed_completion_keys=frozenset({previous.content}))
 
     presenter._apply(previous.evolve(
         voice_capture_id=VoiceCaptureId("capture-1"),
@@ -1162,7 +1162,7 @@ def test_follow_up_voice_insertion_is_applied_once_at_the_live_caret() -> None:
     view.revision = previous.revision
     view.last_snapshot = previous
     view.content = previous.content
-    view.flashed_completion_keys.add(previous.content)
+    view.projection_state = replace(view.projection_state, flashed_completion_keys=frozenset({previous.content}))
     insertion = VoiceFollowUpInsertion(VoiceCaptureId("capture-1"), "追加問題")
 
     presenter._apply(previous.evolve(voice_follow_up_insertion=insertion))
@@ -1946,7 +1946,7 @@ def test_ctrl_enter_switches_voice_draft_mode_without_changing_ctrl_v_paste_inte
     )
 
     assert result == "break"
-    assert view.voice_draft_editing is False
+    assert view.projection_state.voice_draft_editing is False
     assert events[-2:] == ["voice-editor:False", "voice-mode:False"]
 
     class VoiceDraftWidget:
@@ -1993,14 +1993,14 @@ def test_voice_draft_snapshot_keeps_the_selected_reading_mode() -> None:
     )
     view.revision = previous.revision
     view.last_snapshot = previous
-    view.voice_draft_editing = False
+    view.projection_state = replace(view.projection_state, voice_draft_editing=False)
 
     presenter._apply(current)
 
     assert "voice-content:updated draft" in events
     assert "voice-editor:False" in events
     assert events.index("voice-content:updated draft") < events.index("voice-editor:False")
-    assert view.voice_draft_editing is False
+    assert view.projection_state.voice_draft_editing is False
 
 
 def test_finalized_voice_insertion_projects_its_caret_endpoint_once() -> None:
@@ -2041,7 +2041,7 @@ def test_finalized_voice_insertion_projects_its_caret_endpoint_once() -> None:
 
     assert events.count("voice-caret:12") == 1
     assert events.count("voice-caret:4") == 1
-    assert view.applied_voice_insertion_revision == 4
+    assert view.projection_state.applied_voice_insertion_revision == 4
 
 
 def test_voice_draft_ack_does_not_overwrite_a_newer_local_mutation() -> None:
@@ -2307,13 +2307,13 @@ def test_latest_paste_target_updates_visible_focus_projection() -> None:
 def test_content_key_ignores_speaking_and_pin_snapshot_changes() -> None:
     snapshot = SessionSnapshot("s1", 0, SessionStatus.COMPLETED, "a", "A", "model", content="long content")
     changed_ui_state = snapshot.evolve(speaking=True, pinned=True)
-    assert _content_render_key(changed_ui_state) == _content_render_key(snapshot)
+    assert content_render_key(changed_ui_state) == content_render_key(snapshot)
 
 
 def test_content_key_changes_for_new_content() -> None:
     snapshot = SessionSnapshot("s1", 0, SessionStatus.COMPLETED, "a", "A", "model", content="first")
     changed_content = snapshot.evolve(content="second")
-    assert _content_render_key(changed_content) != _content_render_key(snapshot)
+    assert content_render_key(changed_content) != content_render_key(snapshot)
 
 
 def test_input_reading_popup_renders_before_show_and_does_not_request_focus():

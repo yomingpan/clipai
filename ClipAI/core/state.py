@@ -68,6 +68,9 @@ class CancellationToken:
     def cancel(self) -> None:
         self._event.set()
 
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._event.wait(timeout)
+
 
 @dataclass(frozen=True)
 class SessionSnapshot:

@@ -16,6 +16,7 @@ from ClipAI.app.provider_configuration import AppProviderConfigurationBackend, b
 from ClipAI.app.provider_execution import ProviderExecutionModule
 from ClipAI.app.readiness import assess_provider_readiness
 from ClipAI.app.runtime import AppRuntime
+from ClipAI.app.runtime_activity import RuntimeActivityTracker
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
 from ClipAI.app.runtime_entry_panel import EntryPanelRuntimeModule
 from ClipAI.app.recent_action_persistence import RecentActionPersistence
@@ -180,7 +181,10 @@ def build_runtime(
     operation_tracker = OperationLifecycleCoordinator(tray, ready=not readiness_issues)
     native_window_surface = WindowsNativeWindowSurface()
     native_window_surface.set_process_taskbar_identity("ClipAI.Desktop")
+    activity = RuntimeActivityTracker()
     view = ResultDialogPresenter(
+        runtime_activity=activity,
+        result_popup_standby=bundle.app.result_popup_standby,
         speech_speed=user_preferences.speech_speed_state,
         display_metrics=WindowsDisplayMetricsReader(),
         layout_policy=PopupLayoutPolicy(),
@@ -518,6 +522,7 @@ def build_runtime(
         request_shutdown=lambda: enqueue(ShutdownApplication()),
     )
     runtime = AppRuntime(
+        activity=activity,
         shortcuts=bundle.shortcuts,
         view=view,
         supervisor=supervisor,

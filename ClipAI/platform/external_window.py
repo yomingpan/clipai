@@ -18,6 +18,7 @@ from ClipAI.core.models import (
 from ClipAI.core.state import CancellationToken
 from ClipAI.platform.keyboard_state import MODIFIER_KEYS, windows_modifier_is_pressed
 from ClipAI.platform.window_activation import activate_top_level_window
+from ClipAI.platform.window_focus import process_executable_name
 from ClipAI.platform.win32_api import configure_win32_api
 
 
@@ -289,10 +290,12 @@ def _trace_outcome(
         diagnostic_foreground_context(target)
     )
     log = logger.info if outcome.activated else logger.warning
-    log(
+    message = (
         "External window trace phase=%s state=%s target_window=%s "
         "target_process_id=%s foreground_window=%s foreground_process_id=%s "
-        "foreground_owner=%s checks=%s elapsed_ms=%s",
+        "foreground_owner=%s checks=%s elapsed_ms=%s"
+    )
+    values = (
         phase,
         outcome.state,
         target.window_token,
@@ -303,6 +306,10 @@ def _trace_outcome(
         checks,
         max(0, round((time.monotonic() - started_at) * 1000)),
     )
+    if not outcome.activated:
+        message += " target_process=%r foreground_process=%r"
+        values += (process_executable_name(target.process_id), process_executable_name(foreground_process_id))
+    log(message, *values)
     return outcome
 
 

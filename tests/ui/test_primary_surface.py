@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from ClipAI.core.models import EntryPanelSnapshot, PopupBounds
+import pytest
+
+from ClipAI.core.models import DisplayMetrics, EntryPanelSnapshot, PopupBounds
 from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
 from ClipAI.ui.result_dialog import ResultDialogPresenter, _PrimaryEntrySurface, _SessionView
 
@@ -71,6 +73,20 @@ def make_host():
         dpi_resampler=lambda value: value.events.append("dpi"),
     )
     return host, window, native
+
+
+def test_host_setup_failure_disposes_its_partially_constructed_window() -> None:
+    window = Window()
+
+    def fail_dpi(_window):
+        raise RuntimeError("fixture DPI failure")
+
+    with pytest.raises(RuntimeError, match="fixture DPI failure"):
+        PrimarySurfaceHost(
+            object(), PrimarySurfaceSpec(PopupBounds(20, 30, 400, 320)), None,
+            window_factory=lambda _master: window, dpi_resampler=fail_dpi,
+        )
+    assert window.events[-1] == "destroy"
 
 
 def test_host_owns_one_shell_geometry_dpi_and_native_registration() -> None:
@@ -170,7 +186,7 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
 
     class Metrics:
         def current(self):
-            return object()
+            return DisplayMetrics(1, 0, 0, 1920, 1080, 0, 0)
 
     class Layout:
         def calculate(self, _metrics):
@@ -183,15 +199,24 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
             events.append("acquire")
             return "lease"
 
+        def mount(self, _lease, _dialog):
+            return True
+
     class Dialog:
         def __init__(self, **kwargs):
             events.append(("dialog", kwargs))
+            self.primary_surface_host = kwargs["primary_surface_host"]
+            self.primary_surface_lease = kwargs["primary_surface_lease"]
+        def bind_close_request(self, _callback):
+            pass
+
         def show(self):
             events.append("show")
             return True
 
     class Surface:
-        def __init__(self, dialog, *, key_state_reader):
+        def __init__(self, dialog, *, key_state_reader, deferred):
+            assert not deferred
             events.append(("surface", dialog))
             assert key_state_reader("enter") is False
             self.close_button = type("Button", (), {"configure": lambda _self, **_kwargs: events.append("close-bound")})()
@@ -215,6 +240,7 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
     presenter._layout_policy = Layout()
     presenter._native_window_surface = "native"
     presenter._key_state_reader = lambda _token: False
+    presenter._finish_unbound_view = lambda _candidate: None
 
     presenter._create_view("workflow-1")
 
@@ -234,7 +260,7 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
 def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch) -> None:
     class Metrics:
         def current(self):
-            return object()
+            return DisplayMetrics(1, 0, 0, 1920, 1080, 0, 0)
 
     class Layout:
         def calculate(self, _metrics):
@@ -247,8 +273,15 @@ def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch)
         def acquire(self):
             return "lease"
 
+        def mount(self, _lease, _dialog):
+            return True
+
     class Dialog:
-        def __init__(self, **_kwargs):
+        def __init__(self, **kwargs):
+            self.primary_surface_host = kwargs["primary_surface_host"]
+            self.primary_surface_lease = kwargs["primary_surface_lease"]
+
+        def bind_close_request(self, _callback):
             pass
 
         def show(self):
@@ -259,7 +292,8 @@ def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch)
             pass
 
     class Surface:
-        def __init__(self, _dialog, *, key_state_reader):
+        def __init__(self, _dialog, *, key_state_reader, deferred):
+            assert not deferred
             assert key_state_reader("enter") is False
             self.close_button = Button()
             self.pin_button = Button()
@@ -287,6 +321,7 @@ def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch)
     presenter._layout_policy = Layout()
     presenter._native_window_surface = "native"
     presenter._key_state_reader = lambda _token: False
+    presenter._finish_unbound_view = lambda _candidate: None
     submitted = []
     presenter._submit_feedback = lambda workflow, step, *_args: submitted.append((workflow, step))
 

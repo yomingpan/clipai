@@ -1204,6 +1204,32 @@ def test_ptt_time_limit_starts_after_listening_and_saves_the_finalized_section()
     )
 
 
+def test_voice_latency_excludes_a_press_released_before_capture(caplog):
+    caplog.set_level("INFO", logger="clipai.voice_latency")
+    now = [100.0]
+    runtime = VoiceInputRuntimeModule(
+        controller=VoiceInputController(enabled=True), engine=Engine(), workflows=Workflows(),
+        paste_target_reader=lambda: None,
+        watchdog_schedule=lambda _delay, callback: Watchdog(callback),
+        hold_schedule=lambda _delay, callback: Watchdog(callback),
+        monotonic_clock=lambda: now[0],
+    )
+    runtime.handle_shortcut_started(ShortcutPressStarted(8, "voice_input"))
+    runtime.handle_shortcut_ended(ShortcutPressEnded(8, "voice_input", "released"))
+    runtime.handle(VoiceCaptureHoldElapsed(8))
+    now[0] = 101.0
+    runtime.handle_shortcut_started(ShortcutPressStarted(9, "voice_input"))
+    now[0] = 101.2
+    runtime.handle(VoiceCaptureHoldElapsed(9))
+    now[0] = 101.45
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineListening("voice-press-9")))
+    records = [record.getMessage() for record in caplog.records if record.name == "clipai.voice_latency"]
+    assert records == [
+        "Voice latency capture_id=voice-press-9 press_to_capture_ms=200 capture_to_listening_ms=250 press_to_listening_ms=450"
+    ]
+    runtime.stop()
+
+
 def test_ptt_countdown_uses_the_same_listening_deadline_as_the_safety_limit() -> None:
     engine, workflows, dispatched, scheduled = Engine(), Workflows(), [], []
     now = [100.0]

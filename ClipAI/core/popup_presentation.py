@@ -6,6 +6,7 @@ from ClipAI.core.errors import InputError
 from ClipAI.core.speech_text import SpeechTextPreprocessor
 from ClipAI.core.models import ActionFeedbackContract, FeedbackOperationState
 from ClipAI.core.state import SessionSnapshot, SessionStatus
+from ClipAI.core.workflow_view_projection import displayed_step_id
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,7 @@ def project_popup_presentation(
     guidance_already_shown: bool = False,
 ) -> PopupPresentationModel:
     """Project Workflow state into the stable, content-free Popup interface."""
-    displayed_step_id = _displayed_step_id(snapshot)
+    step_id = displayed_step_id(snapshot)
     recovery = (
         snapshot.input_recovery
         if snapshot.status is SessionStatus.AWAITING_INPUT_CHOICE
@@ -51,10 +52,10 @@ def project_popup_presentation(
     if (
         snapshot.status is SessionStatus.COMPLETED
         and snapshot.action_feedback_contract is not None
-        and displayed_step_id is not None
+        and step_id is not None
     ):
         feedback = PopupFeedbackModel(
-            displayed_step_id,
+            step_id,
             snapshot.action_feedback_contract,
             snapshot.feedback_state,
             snapshot.feedback_message,
@@ -66,7 +67,7 @@ def project_popup_presentation(
         enabled_actions = tuple(
             action for action in enabled_actions if action != "follow_up"
         )
-    learning = (displayed_step_id is not None and snapshot.status is SessionStatus.COMPLETED
+    learning = (step_id is not None and snapshot.status is SessionStatus.COMPLETED
                 and snapshot.steps[snapshot.displayed_step_index].output_profile == "english_learning_compact")
     segments = ()
     if learning:
@@ -95,12 +96,6 @@ def project_popup_presentation(
         input_recovery_id=recovery.recovery_id if recovery is not None else None,
         clipboard_choice_available=recovery is not None and recovery.clipboard_document is not None,
     )
-
-
-def _displayed_step_id(snapshot: SessionSnapshot) -> str | None:
-    if 0 <= snapshot.displayed_step_index < len(snapshot.steps):
-        return snapshot.steps[snapshot.displayed_step_index].step_id
-    return None
 
 
 def _source_preview(snapshot: SessionSnapshot) -> str:
