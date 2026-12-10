@@ -31,8 +31,11 @@ profiles:
       hint_prefix: 卡住時再看：
   english_improvement:
     instruction: |-
-      Use exactly these three Markdown sections in order: Full Rewrite, Key Improvements,
-      and Useful Patterns. Keep every section concise, visually scannable, and free of repeated corrections.
+      Use these exact level-two Markdown headings in order: `## Full Rewrite`, `## Key Improvements`, and `## Useful Patterns`. Keep each section concise and free of repeated explanations.
+      In Full Rewrite, use Markdown bold only for the shortest meaningful new or replacement wording explained in Key Improvements. Compare with the original word by word: keep unchanged words outside the bold spans, even if they are part of the same phrase. Mark the same changed words in Full Rewrite and 改句. For example, when "hear from you" becomes "hearing from you", write "**hearing** from you" in both places.
+      In Key Improvements, write each correction as a numbered item with exactly three lines. Start the first line with `1. 原句：` (use the item's number) and quote only the relevant original excerpt verbatim. Start the next two lines with two spaces followed by `改句：` and `原因：`.
+      Keep shared context on both lines when it helps locate the change. Use plain text for 原句 and bold only the key new or replacement wording on 改句. For a deletion-only correction, use no bold in either sentence and start 原因 with the exact deleted word or phrase in quotes: for example, 刪掉「about」，因為 discuss 可以直接接受詞。
+      Give one short, conversational Traditional Chinese sentence in 原因 explaining how the change helps. Leave a blank line between corrections.
     markers:
       full_rewrite_heading: '## Full Rewrite'
       key_improvements_heading: '## Key Improvements'

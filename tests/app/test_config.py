@@ -173,20 +173,23 @@ def test_personal_style_actions_have_distinct_poi_contracts_and_shortcuts() -> N
 
 
 def test_long_press_uses_variant_prompt() -> None:
-    catalog = load_config_bundle().actions
+    bundle = load_config_bundle()
+    catalog = bundle.actions
     resolved = catalog.resolve("english_companion", "long")
     assert resolved.name == "英文改善建議"
     assert "Improve the following English" in resolved.prompt
     assert resolved.output_profile == "english_improvement"
     assert resolved.prompt.index("Start with one polished full rewrite") < resolved.prompt.index("Then focus on")
     assert "do not invent a complete sentence or unsupported context" in resolved.prompt
-    assert "only the 3-5 improvements" in resolved.prompt
-    assert "exactly three separate lines" in resolved.prompt
-    assert "Do not repeat the same correction" in resolved.prompt
+    assert "up to three improvements" in resolved.prompt
+    assert "most important first" in resolved.prompt
     assert resolved.feedback_contract is not None
     assert resolved.feedback_contract.ai_help_label == "找出最影響英文自然度與清晰度的問題，提供改寫與可重用句型"
 
-    profile = load_config_bundle().output_profiles.get(resolved.output_profile)
+    profile = bundle.output_profiles.get(resolved.output_profile)
+    assert "use Markdown bold only for the shortest meaningful new or replacement wording" in profile.instruction
+    assert "numbered item with exactly three lines" in profile.instruction
+    assert all(label in profile.instruction for label in ("原句：", "改句：", "原因："))
     assert profile.required_markers == (
         "## Full Rewrite",
         "## Key Improvements",

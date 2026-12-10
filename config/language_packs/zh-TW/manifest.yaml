@@ -10,10 +10,10 @@ resources:
     sha256: 01ef2431fefa14c83961350bf4ef6ce71eb3f3b4709eca0bc03f297710ab4dcd
   actions:
     path: actions.yaml
-    sha256: 6542bf9d97e214dbd1546580f69135992929715138291b397f589dc7a7d49d25
+    sha256: e62bb234b1f23bd4e56a11385b73883df534d195b1ae172c8f82566296e5d81d
   output_profiles:
     path: output_profiles.yaml
-    sha256: 09b6c4a2f71d51f5a1ad9bf30b032f87a9d78d124a0eaad695450c9fba2cc802
+    sha256: 08a30259b70ba2ad24f3e10e423103a7789ad3f48406143c7d9a44fcc815b490
   entry_panel:
     path: entry_panel.yaml
     sha256: 0bd0646a142da3391932a093d2ee7d5fee5132262a1093866b1f4cca436cd27e
