@@ -438,6 +438,23 @@ Recipe 回饋與使用引導應測：
 - shutdown 會停止 listener、取消 Workflows 並關閉 thread pool。
 - 程式生命週期只建立一個 Tk root/mainloop。
 
+### Tk 循環垃圾回收
+
+- `tests/ui/test_ui_thread_gc.py` 要求 worker 上的循環物件終結次數為 0，
+  並驗證物件在呼叫回收的執行緒上終結，以及原本的 GC 啟用狀態可恢復。
+- `scripts/verify_ui_thread_gc.py probe` 以真實 Tk 子程序測試持鎖配置與
+  Font 終結。啟用修正的子程序須全數在逾時前退出、恢復原本的 GC 狀態、
+  保持 worker 終結次數為 0，且每輪 p99 須符合腳本門檻。停用修正的逾時
+  紀錄用於重現死鎖。
+- 最後一輪 JSONL 紀錄中，停用修正時有 3/3 次在 worker 進入 Font 終結後
+  逾時。啟用修正時有 20/20 次正常退出並恢復 GC 狀態，worker 終結數為 0。
+  600 筆 GC 呼叫耗時的 p50、p95、p99 分別為 0.096、0.162、0.243 ms，
+  各輪 p99 的最大值為 0.410 ms。
+- `full` 使用預設 pytest markers 並比對基線的 skipped 與 deselected。
+  同環境的未修正基線為 2571 passed、0 skipped、76 deselected，修正後為
+  2573 passed、0 skipped、76 deselected。這輪使用 `--baseline-skipped 0`，
+  結果保存在 `logs/verify_ui_thread_gc.jsonl`。
+
 ## Architecture tests
 
 以 AST 掃描 package-qualified imports，不額外依賴 lint plugin：

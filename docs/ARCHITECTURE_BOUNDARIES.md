@@ -387,6 +387,10 @@ UI 只負責：
 - `ui` 可依賴 `core` commands、ports 與 Workflow snapshot projection。
 - `ui` 不得 import concrete `providers`。
 - UI 操作只能送出 typed command，不得直接呼叫 service 或 concrete adapter。
+- Tk 主迴圈運行與 root 銷毀期間，循環垃圾回收只在 Tk 執行緒執行，由
+  `UiThreadGarbageCollector` 擁有。`ResultDialogPresenter.run()` 在排程第一個
+  tick 前停用自動回收，在每個正常 tick 結束前依門檻回收，並在 root 銷毀後恢復
+  原本的 GC 啟用狀態。
 - Tray 是由 `app` 注入的 `StatusIndicator` UI adapter；Workflow 與 operation status 只能透過明確 projection 更新，禁止使用 global Event Bus 或由 provider 更新 tray。
 - `deiconify`、`withdraw`、`update_idletasks`、`winfo_id`、`focus_get` 與 UI
   resource 定位留在 UI；`ctypes`、pywin32、`sys.platform` 與 native handle

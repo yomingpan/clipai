@@ -37,6 +37,7 @@ from ClipAI.ui.inline_dictation_owner import InlineDictationInterfaceOwner
 from ClipAI.ui.raster_resources import TkRasterResources
 from ClipAI.ui.owned_modals import OwnedModalRegistry
 from ClipAI.ui.result_view_standby import ResultViewStandby, StandbyBuild, StandbyOutcome, StandbyUiState
+from ClipAI.ui.ui_thread_gc import UiThreadGarbageCollector
 
 _LOGGER = logging.getLogger("clipai.ui.result_dialog")
 
@@ -474,6 +475,8 @@ class ResultDialogPresenter:
         self._popup_control(result.workflow_id, view).settle_output(result)
 
     def run(self, command_pump: Callable[[], None]) -> None:
+        collector = UiThreadGarbageCollector()
+
         def tick() -> None:
             self._tick_job = None
             if self._stopping:
@@ -485,14 +488,21 @@ class ResultDialogPresenter:
             if not self._stopping:
                 if self._standby is not None:
                     self._standby.tick()
+                collector.collect_if_due()
                 self._tick_job = self._root.after(25, tick)
 
-        self._tick_job = self._root.after(0, tick)
+        collector.install()
         try:
+            self._tick_job = self._root.after(0, tick)
             self._root.mainloop()
         finally:
-            self._quit_mainloop()
-            self._destroy_root()
+            try:
+                self._quit_mainloop()
+            finally:
+                try:
+                    self._destroy_root()
+                finally:
+                    collector.uninstall()
 
     def stop(self) -> None:
         if self._stopping or self._destroyed:
