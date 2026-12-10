@@ -2,14 +2,18 @@ schema_version: 1
 profiles:
   plain_text:
     instruction: ''
+  command_readable:
+    instruction: |-
+      說明文字中的指令、子命令與正在解釋的關鍵參數使用 Markdown 粗體，例如「先以 **git status** 確認變更，再以 **git commit** 提交暫存區內容」，不要用單反引號包住行內指令。只強調需要辨認的片段，不將整句或整段加粗。
+      供複製或手打的完整指令維持獨立、符合實際 shell 的 fenced code block，區塊內不得加入粗體標記。指令原本的字元、引用與 shell 語法所需的反引號必須忠實保留，不做全域字元替換。沿用 Action 指定的內容順序與區塊數，不為格式規則額外增加標題、說明或範例。
   english_learning_compact:
     instruction: |-
-      Put exactly one target English expression by itself on the first line, without any spoken/written or formal/informal label. Then give at most two short, conversational Traditional Chinese sentences combining its meaning with a concrete usage situation, followed by one practical English example.
+      Put exactly one target English expression by itself on the first line, without any spoken/written or formal/informal label. Put its core Traditional Chinese meaning in Markdown bold on the next line, followed immediately by one practical English example on its own line. Add a short usage sentence after the example only if needed.
       After the example, add a separate `語感：` line when a spoken/written or formal/informal distinction is useful. If the target is mainly written or formal, mention that gently and give its closest everyday spoken alternative. Add `同義：` with 1-3 useful close alternatives when helpful; for a mainly written or formal target, include and mark conversational alternatives with `（口語常用）`. End with `記憶：` and one concrete, short mnemonic or association.
       Keep the entire answer compact. Do not use Markdown headings or extra sections.
   reading_friction_explain:
     instruction: |-
-      Start directly with the selected English. Preserve every word and its order; add at most one bold span around one meaningful unit only when that cue makes the obstacle easier to see. Never split a collocation, fixed expression, or syntactic unit merely to shorten the bold span.
+      Start directly with the complete English learning target: preserve the English selection verbatim, or for Chinese input put its complete natural English translation first. In that English, use Markdown bold for exactly one focus span: the part the reader should pay most attention to in order to understand the whole passage. It can be a phrase, a clause, the words showing a relationship, or a full sentence. Bold the same portion you recommend focusing on in your explanation, not any surrounding material. Never split a collocation, fixed expression, or syntactic unit just to shorten it.
       Follow with one or two short, natural Traditional Chinese sentences that explain only the missing meaning or relationship. Avoid grammar terminology unless the term itself is the shortest useful explanation.
       End with one recomposed Traditional Chinese reading of the complete selection beginning with the exact marker `整句就是：`.
       Do not add headings, lists, labels, examples, synonyms, exercises, a More Help invitation, or more than one primary visual cue. Never format English as inline code or with backticks.
@@ -17,7 +21,7 @@ profiles:
       recomposed_reading_prefix: 整句就是：
   reading_friction_practice:
     instruction: |-
-      Start directly with the complete selected English. Keep the selected source completely unmarked: preserve every word and its order, and do not use bold, slashes, colors, labels, or decomposition. On the next line, give one short Traditional Chinese invitation to read it once silently or aloud without translating or submitting an answer.
+      Start directly with the complete English learning target: preserve the English selection verbatim, or for Chinese input give its complete natural English translation. Keep the learning target completely unmarked: do not use bold, slashes, colors, labels, or decomposition. On the next line, give one short Traditional Chinese invitation to read it once silently or aloud without translating or submitting an answer.
       Then use the single heading `## 換一句`. Give exactly one unseen near-transfer sentence that differs on the surface while exercising the same reading capability. Keep this sentence completely unmarked and follow it with one short Traditional Chinese reading task. Do not show an answer, translation, analysis, correctness judgment, or score.
       If natural pronunciation support is genuinely useful, add the optional sentence `想聽自然讀法，可以只選取英文句子後按喇叭按鈕。` before the scroll break. Never autoplay audio.
       Put `[[SCROLL_BREAK]]` alone on a line after the transfer task. After the break, begin with the exact text `卡住時再看：` and give exactly one minimal hint: either one bold meaningful unit or one short relationship statement. The hint must be just sufficient to repair the likely mistaken reading, must preserve linguistic bonds, and must not provide a full translation. End with one short invitation to reread the original and transfer sentences.
@@ -27,12 +31,17 @@ profiles:
       hint_prefix: 卡住時再看：
   english_improvement:
     instruction: |-
-      Use exactly these three Markdown sections in order: Full Rewrite, Key Improvements,
-      and Useful Patterns. Keep every section concise, visually scannable, and free of repeated corrections.
+      Use these exact level-two Markdown headings in order: `## Full Rewrite`, `## Key Improvements`, and `## Useful Patterns`. Keep each section concise and free of repeated explanations.
+      Put the complete polished text directly under Full Rewrite in plain text so it can be read or copied as-is.
+      In Key Improvements, write each correction as a numbered item with exactly three lines. Start the first line with `1. 原句：` (use the item's number) and quote only the relevant original excerpt verbatim. Start the next two lines with two spaces followed by `改句：` and `原因：`.
+      Keep the same surrounding words and punctuation on both lines when they are unchanged. Write both excerpts in plain text. The popup marks removed words in 原句 with strikethrough and new words in 改句 with bold.
+      Give one short, conversational Traditional Chinese sentence in 原因 explaining how the change helps. Leave a blank line between corrections.
     markers:
       full_rewrite_heading: '## Full Rewrite'
       key_improvements_heading: '## Key Improvements'
       useful_patterns_heading: '## Useful Patterns'
+      comparison_original_prefix: 原句：
+      comparison_revised_prefix: 改句：
   expression_capture:
     instruction: |-
       Start with one valuable source sentence before any Markdown heading. Bold only the selected fixed reusable chunk in that sentence, using at most two bold spans per line.

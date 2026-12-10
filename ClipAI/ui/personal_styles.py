@@ -17,6 +17,7 @@ from ClipAI.core.commands import (
 from ClipAI.core.models import ControlSurfaceRef, PersonalStyleState
 from ClipAI.core.ports import NativeWindowSurface
 from ClipAI.ui.window_icons import CUSTOMTKINTER_ICON_DELAY_MS, destroy_window_icons, install_clipai_window_icons
+from ClipAI.ui.dialog_lifecycle import owned_window_is_open
 
 
 class PersonalStylesDialog:
@@ -169,6 +170,9 @@ class PersonalStylesDialog:
                 )
         except tk.TclError:
             pass
+
+    def is_open(self) -> bool:
+        return owned_window_is_open(self._window)
 
     def close(self) -> None:
         try:

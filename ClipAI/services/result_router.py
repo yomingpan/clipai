@@ -8,7 +8,9 @@ from ClipAI.core.state import CancellationToken
 
 
 class SpeechResultSink(Protocol):
-    async def speak_result(self, text: str, workflow_id: str, cancellation: CancellationToken) -> None: ...
+    async def speak_result(
+        self, text: str, workflow_id: str, cancellation: CancellationToken, *, output_profile: str | None = None,
+    ) -> None: ...
 
 
 class ResultRouter:
@@ -24,9 +26,11 @@ class ResultRouter:
         workflow_id: str = "sequence",
         cancellation: CancellationToken | None = None,
     ) -> None:
-        if route == "popup":
+        if route != "speech":
             popup_sink(result)
             return
         if self._speech_sink is None:
             raise RuntimeError("speech result route is not configured")
-        await self._speech_sink.speak_result(result.text, workflow_id, cancellation or CancellationToken())
+        await self._speech_sink.speak_result(
+            result.text, workflow_id, cancellation or CancellationToken(), output_profile=result.output_profile,
+        )

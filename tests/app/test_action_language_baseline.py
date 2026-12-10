@@ -47,6 +47,13 @@ def _resolved_content(value: Any) -> dict[str, Any]:
     return payload
 
 
+def _profile_content(value: Any) -> dict[str, Any]:
+    payload = asdict(value)
+    if payload["comparison_labels"] is None:
+        payload.pop("comparison_labels")
+    return payload
+
+
 def _current_baseline() -> dict[str, Any]:
     action_payload = _load_yaml("actions.yaml")
     profile_payload = _load_yaml("output_profiles.yaml")
@@ -91,7 +98,7 @@ def _current_baseline() -> dict[str, Any]:
             for press_type in ("short", "long")
         },
         "output_profiles": {
-            profile_id: _digest(asdict(bundle.output_profiles.get(profile_id)))
+            profile_id: _digest(_profile_content(bundle.output_profiles.get(profile_id)))
             for profile_id in profile_ids
         },
         "shortcut_matrix": _digest(shortcuts),
@@ -120,18 +127,18 @@ def test_action_language_inventory_and_prompt_contract_are_frozen() -> None:
         for variant in action.get("press_variants", {}).values()
     ]
 
-    assert len(actions) == 27
+    assert len(actions) == 37
     assert len(explicit_variants) == 6
-    assert len(shortcut_payload["shortcuts"]) == 30
+    assert len(shortcut_payload["shortcuts"]) == 36
     assert sum(
         shortcut["command"] == "start_action"
         for shortcut in shortcut_payload["shortcuts"]
-    ) == 27
-    assert len(profile_payload["profiles"]) == 10
+    ) == 32
+    assert len(profile_payload["profiles"]) == 11
     assert sum(
         len(category.flagship) + len(category.advanced)
         for category in load_config_bundle().entry_panel.categories
-    ) == 27
+    ) == 37
 
     localized_actions = language_payload["actions"].values()
     prompts = [action["prompt"] for action in localized_actions]

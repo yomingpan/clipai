@@ -1,57 +1,250 @@
 from __future__ import annotations
 
+from collections import deque
 import math
 import tkinter as tk
 import tkinter.font as tkfont
 from dataclasses import dataclass
 from typing import Callable, Literal, Mapping, Protocol
 
+from PIL import ImageTk
 import customtkinter as ctk
+
+from ClipAI.ui import voice_visuals as visuals
 from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
 
-from ClipAI.core.models import ActionFeedbackContract, FeedbackOperationState, FeedbackOutcome, PasteTarget, PopupBounds, PresentationDocument
+from ClipAI.core.models import ActionFeedbackContract, FeedbackOperationState, FeedbackOutcome, PasteTarget, PopupBounds, PresentationDocument, SpeechSpeed
 from ClipAI.core.popup_presentation import PopupPresentationModel
 
 from ClipAI.ui.dialog_lifecycle import DialogLifecycle
+from ClipAI.ui.keyboard_confirm_gate import KeyboardConfirmGate
+from ClipAI.core.ports import KeyboardStateReader
 from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceLease
+from ClipAI.ui.presentation_render import RenderedContent, RenderSelectionSegment, build_popup_render_plan, project_selection_text
 from ClipAI.ui.text_layout import DISPLAY_BREAK_HINT, add_display_break_hints, display_break_opportunity, strip_display_break_hint_boundaries, strip_display_break_hints
 
 DialogState = Literal["idle", "success", "error", "warning"]
-ResultActionId = Literal["speaker", "copy", "paste", "archive", "follow_up"]
+ResultActionId = Literal["speaker", "copy", "paste", "archive", "regenerate", "refine", "follow_up"]
 SOURCE_PREVIEW_MAX_CHARS = 36
 DISPLAY_BREAK_TAG = "display_break_hint"
 
+# Compatibility names for existing UI adapter tests; ownership lives in the
+# Tk-free presentation_render module.
+_CanonicalSelectionSegment = RenderSelectionSegment
+_canonical_selection_text = project_selection_text
 
-@dataclass(frozen=True)
-class _CanonicalSelectionSegment:
-    offset: int
-    display_text: str
-    canonical_text: str
+_IME_MISMAPPED_KEYSYMS = frozenset({
+    "Prior",
+    "Next",
+    "End",
+    "Home",
+    "Left",
+    "Up",
+    "Right",
+    "Down",
+    "Select",
+    "Print",
+    "Execute",
+    "Snapshot",
+    "Insert",
+    "Delete",
+    "Help",
+    "Clear",
+    "Begin",
+    "Cancel",
+})
 
-    @property
-    def end(self) -> int:
-        return self.offset + len(self.display_text)
+
+def install_ime_halfwidth_punctuation_fix(widget) -> None:
+    """Keep printable IME punctuation from being mistaken for navigation."""
+
+    def insert_mismapped_character(event) -> str | None:
+        char = getattr(event, "char", "")
+        keysym = getattr(event, "keysym", "")
+        if char and keysym in _IME_MISMAPPED_KEYSYMS and char.isprintable():
+            widget.insert("insert", char)
+            return "break"
+        return None
+
+    widget.bind("<KeyPress>", insert_mismapped_character, add="+")
 
 
-def _canonical_selection_text(
-    segments: tuple[_CanonicalSelectionSegment, ...],
-    selection_start: int,
-    selection_end: int,
-) -> str:
-    """Project a rendered selection back to canonical presentation fragments."""
-    projected: list[str] = []
-    for segment in segments:
-        overlap_start = max(selection_start, segment.offset)
-        overlap_end = min(selection_end, segment.end)
-        if overlap_start >= overlap_end:
-            continue
-        if overlap_start == segment.offset and overlap_end == segment.end:
-            projected.append(segment.canonical_text)
+def install_select_all_shortcut(widget) -> None:
+    """Use the Windows Ctrl+A convention instead of Tk's class binding."""
+
+    def select_all(_event) -> str:
+        if hasattr(widget, "tag_add"):
+            widget.tag_add("sel", "1.0", "end-1c")
+            widget.mark_set("insert", "end-1c")
         else:
-            relative_start = overlap_start - segment.offset
-            relative_end = overlap_end - segment.offset
-            projected.append(segment.display_text[relative_start:relative_end])
-    return "".join(projected)
+            widget.select_range(0, "end")
+            widget.icursor("end")
+        return "break"
+
+    widget.bind("<Control-a>", select_all, add="+")
+    widget.bind("<Control-A>", select_all, add="+")
+
+
+def _writing_system_class(char: str) -> str:
+    codepoint = ord(char)
+    if char.isspace():
+        return "space"
+    if (
+        0x3040 <= codepoint <= 0x30FF
+        or 0x31F0 <= codepoint <= 0x31FF
+        or 0x3400 <= codepoint <= 0x4DBF
+        or 0x4E00 <= codepoint <= 0x9FFF
+        or 0xAC00 <= codepoint <= 0xD7AF
+        or 0xF900 <= codepoint <= 0xFAFF
+        or 0x20000 <= codepoint <= 0x3134F
+    ):
+        return "cjk"
+    if (
+        char == "_"
+        or char.isascii() and char.isalnum()
+        or 0x00C0 <= codepoint <= 0x024F
+        or 0x1E00 <= codepoint <= 0x1EFF
+    ):
+        return "latin"
+    return "other"
+
+
+def word_selection_bounds(text: str, index: int) -> tuple[int, int]:
+    """Return the maximal run sharing one writing-system category."""
+    if not text:
+        return (0, 0)
+    index = max(0, min(index, len(text) - 1))
+    category = _writing_system_class(text[index])
+    start = index
+    end = index + 1
+    while start > 0 and _writing_system_class(text[start - 1]) == category:
+        start -= 1
+    while end < len(text) and _writing_system_class(text[end]) == category:
+        end += 1
+    return (start, end)
+
+
+def paragraph_selection_bounds(text: str, index: int) -> tuple[int, int]:
+    """Select a paragraph delimited by blank lines, including one final newline."""
+    if not text:
+        return (0, 0)
+    index = max(0, min(index, len(text) - 1))
+    before = text.rfind("\n\n", 0, index + 1)
+    start = 0 if before < 0 else before + 2
+    after = text.find("\n\n", index)
+    end = len(text) if after < 0 else after + 1
+    return (start, end)
+
+
+def install_script_aware_word_selection(
+    widget,
+    *,
+    block_ranges: Callable[[], tuple[tuple[int, int], ...]] | None = None,
+) -> None:
+    """Keep double/triple-click selection and subsequent drag at one granularity."""
+
+    selection_mode: str | None = None
+    anchor: tuple[int, int] = (0, 0)
+
+    def text_hit(event) -> tuple[str, int, int]:
+        display = widget.get("1.0", "end-1c")
+        raw_index = widget.index(f"@{event.x},{event.y}")
+        raw_offset = len(widget.get("1.0", raw_index))
+        canonical_offset = len(strip_display_break_hints(display[:raw_offset]))
+        return display, raw_offset, canonical_offset
+
+    def select_text(start: int, end: int, *, caret: int | None = None) -> None:
+        widget.tag_remove("sel", "1.0", "end")
+        widget.tag_add("sel", f"1.0+{start}c", f"1.0+{end}c")
+        widget.mark_set("insert", f"1.0+{end if caret is None else caret}c")
+
+    def word_bounds(display: str, canonical_offset: int) -> tuple[int, int]:
+        canonical = strip_display_break_hints(display)
+        start, end = word_selection_bounds(canonical, canonical_offset)
+        return (
+            canonical_caret_to_widget_offset(display, start),
+            canonical_caret_to_widget_offset(display, end),
+        )
+
+    def paragraph_bounds(display: str, raw_offset: int, canonical_offset: int) -> tuple[int, int]:
+        ranges = block_ranges() if block_ranges is not None else ()
+        for start, end in ranges:
+            if start <= raw_offset < end:
+                return (start, end)
+        canonical = strip_display_break_hints(display)
+        start, end = paragraph_selection_bounds(canonical, canonical_offset)
+        return (
+            canonical_caret_to_widget_offset(display, start),
+            canonical_caret_to_widget_offset(display, end),
+        )
+
+    def select_word(event) -> str:
+        nonlocal selection_mode, anchor
+        if hasattr(widget, "tag_add"):
+            display, _raw_offset, canonical_offset = text_hit(event)
+            anchor = word_bounds(display, canonical_offset)
+            select_text(*anchor)
+            selection_mode = "word"
+        else:
+            text = widget.get()
+            start, end = word_selection_bounds(text, int(widget.index(f"@{event.x}")))
+            widget.select_range(start, end)
+            widget.icursor(end)
+        return "break"
+
+    widget.bind("<Double-Button-1>", select_word, add="+")
+    if not hasattr(widget, "tag_add"):
+        return
+
+    def select_paragraph(event) -> str:
+        nonlocal selection_mode, anchor
+        display, raw_offset, canonical_offset = text_hit(event)
+        anchor = paragraph_bounds(display, raw_offset, canonical_offset)
+        select_text(*anchor)
+        selection_mode = "paragraph"
+        return "break"
+
+    def reset_mode(_event) -> None:
+        nonlocal selection_mode
+        selection_mode = None
+
+    def extend_selection(event) -> str | None:
+        if selection_mode is None:
+            return None
+        display, raw_offset, canonical_offset = text_hit(event)
+        current = (
+            word_bounds(display, canonical_offset)
+            if selection_mode == "word"
+            else paragraph_bounds(display, raw_offset, canonical_offset)
+        )
+        if raw_offset < anchor[0]:
+            select_text(current[0], anchor[1], caret=current[0])
+        elif raw_offset >= anchor[1]:
+            select_text(anchor[0], current[1])
+        else:
+            select_text(*anchor)
+        return "break"
+
+    widget.bind("<Button-1>", reset_mode, add="+")
+    widget.bind("<Triple-Button-1>", select_paragraph, add="+")
+    widget.bind("<B1-Motion>", extend_selection, add="+")
+
+
+def canonical_caret_to_widget_offset(hinted: str, canonical_offset: int) -> int:
+    """Map a canonical caret offset onto a break-hinted widget character index."""
+    if canonical_offset <= 0:
+        return 0
+    counted = 0
+    index = 0
+    while index < len(hinted):
+        if hinted.startswith(DISPLAY_BREAK_HINT, index):
+            index += len(DISPLAY_BREAK_HINT)
+            continue
+        counted += 1
+        index += 1
+        if counted == canonical_offset:
+            return index
+    return len(hinted)
 
 
 class _TextInserter(Protocol):
@@ -99,7 +292,7 @@ def action_contract_tooltip_text(contract: ActionFeedbackContract) -> str:
     return (
         f"AI 幫你\n{contract.ai_help_label}\n\n"
         f"AI 不做什麼\n{contract.ai_does_not_label}\n\n"
-        "若結果不符合預期，可按右上角 ⓘ 或 Ctrl + R 回饋。"
+        "若結果不符合預期，可按右上角 ⓘ 回饋。"
     )
 
 
@@ -118,9 +311,12 @@ ACTION_HOVER_COLOR = "#2879B8"
 SPEAKER_ACTIVE_COLOR = "#7F1D1D"
 SPEAKER_ACTIVE_HOVER_COLOR = "#991B1B"
 FOLLOW_ACTIVE_COLOR = "#305B9C"
-ANALYZING_COLOR = "#707070"
+ANALYZING_COLOR = "#A6A9AE"
 MODEL_COLOR = "#6E6C69"
-CONTENT_COLOR = "#D8E0E8"
+CONTENT_COLOR = "#F0EEE9"
+POPUP_ACTION_HOVER_COLOR = "#414347"
+POPUP_SOURCE_COLOR = "#B6B9BE"
+POPUP_ACTION_SUCCESS_COLOR = "#176B43"
 TC_FONT_FAMILY = "Microsoft JhengHei UI"
 ACTION_ICON_FONT_FAMILY = "Segoe MDL2 Assets"
 POPUP_FONT_SIZES: Mapping[str, int] = {
@@ -134,6 +330,12 @@ POPUP_FONT_SIZES: Mapping[str, int] = {
     "tooltip": 12,
 }
 SPEAKER_ICON = "\uE767"
+POPUP_SPEED_LABELS: dict[SpeechSpeed, str] = {
+    "slow": "0.75×",
+    "normal": "1×",
+    "fast": "1.25×",
+    "super_fast": "1.5×",
+}
 STOP_ICON = "\uE71A"
 COPY_ICON = "\uE77F"
 PASTE_ICON = "↪"
@@ -149,17 +351,17 @@ class _VoiceWaveIndicator(tk.Canvas):
 
     BASE_WIDTH = 82
     BASE_HEIGHT = 22
-    FRAME_DELAY_MS = 40
+    FRAME_DELAY_MS = visuals.FRAME_MS
     AMPLITUDE_EASING = 0.24
     FONT_BASE_PX = 10
 
-    _DISABLED_PILL = "#4A4A4A"
-    _ACTIVE_PILL = "#244B44"
-    _DEFAULT_PILL = ACTION_COLOR
-    _DISABLED_LINE = "#858585"
-    _SILENCE_LINE = "#D9A441"
-    _ACTIVE_LINE = "#8DE8BC"
-    _DEFAULT_LINE = "#F4F8FB"
+    _DISABLED_PILL = visuals.BODY
+    _ACTIVE_PILL = visuals.BODY
+    _DEFAULT_PILL = visuals.BODY
+    _DISABLED_LINE = visuals.MUTED
+    _SILENCE_LINE = visuals.MUTED
+    _ACTIVE_LINE = visuals.WHITE
+    _DEFAULT_LINE = visuals.WHITE
 
     def __init__(
         self,
@@ -191,6 +393,8 @@ class _VoiceWaveIndicator(tk.Canvas):
         self._target_amplitude = 0.0
         self._amplitude = 0.0
         self._phase = 0.0
+        self._finishing = False
+        self._photo = None
         self._job: str | None = None
         self.bind("<Button-1>", self._invoke, add="+")
         self.bind("<Return>", self._invoke, add="+")
@@ -209,7 +413,9 @@ class _VoiceWaveIndicator(tk.Canvas):
         active: bool,
         command: Callable[[], None] | None,
         countdown_seconds: int | None = None,
+        finishing: bool = False,
     ) -> None:
+        self._finishing = finishing
         self._word = word
         self._listening = listening
         self._silence = silence
@@ -219,6 +425,8 @@ class _VoiceWaveIndicator(tk.Canvas):
         self._command = command if enabled else None
         normalized_level = max(0.0, min(1.0, float(level)))
         self._target_amplitude = normalized_level if listening and not silence else 0.0
+        if self._target_amplitude <= .002:
+            self._amplitude = 0.0
         try:
             self.configure(cursor="hand2" if self._command is not None else "")
         except tk.TclError:
@@ -232,14 +440,14 @@ class _VoiceWaveIndicator(tk.Canvas):
         return "break"
 
     def _ensure_animation(self) -> None:
-        if self._job is not None or self._lifecycle.is_closed:
+        if self._lifecycle.is_closed:
             return
-        if (
-            abs(self._target_amplitude - self._amplitude) < 0.005
-            and (not self._listening or self._amplitude <= 0.002)
-        ):
-            return
-        self._job = self._lifecycle.schedule(self.FRAME_DELAY_MS, self._tick)
+        animate = getattr(self, "_finishing", False) or self._listening and not self._silence and self._target_amplitude > .002
+        if not animate and self._job is not None:
+            self._lifecycle.cancel(self._job)
+            self._job = None
+        if animate and self._job is None:
+            self._job = self._lifecycle.schedule(self.FRAME_DELAY_MS, self._tick)
 
     def _tick(self) -> None:
         self._job = None
@@ -249,7 +457,7 @@ class _VoiceWaveIndicator(tk.Canvas):
         self._amplitude += delta * self.AMPLITUDE_EASING
         if abs(delta) < 0.005:
             self._amplitude = self._target_amplitude
-        if self._listening and self._amplitude > 0.002:
+        if getattr(self, "_finishing", False) or self._listening and self._amplitude > 0.002:
             self._phase = (self._phase + 0.42) % math.tau
         try:
             self._render()
@@ -281,117 +489,47 @@ class _VoiceWaveIndicator(tk.Canvas):
         return self._font
 
     def _colors(self) -> tuple[str, str, str]:
-        if not self._enabled:
-            return self._DISABLED_PILL, self._DISABLED_LINE, "#B0B0B0"
-        pill = self._ACTIVE_PILL if self._active else self._DEFAULT_PILL
-        if self._silence:
-            line = self._SILENCE_LINE
-        elif self._active:
-            line = self._ACTIVE_LINE
-        else:
-            line = self._DEFAULT_LINE
-        return pill, line, CONTENT_COLOR
+        color = visuals.MUTED if not self._enabled or self._silence else visuals.WHITE
+        return visuals.BODY, color, visuals.CONFIRM if self._enabled else visuals.MUTED
 
     def _render(self) -> None:
         scaling = self._widget_scaling()
-        width = round(self.BASE_WIDTH * scaling)
-        height = round(self.BASE_HEIGHT * scaling)
+        width, height = round(self.BASE_WIDTH*scaling), round(self.BASE_HEIGHT*scaling)
         self.configure(width=width, height=height)
         self.delete("all")
-
-        pill_color, line_color, word_color = self._colors()
-        radius = 6.0 * scaling
-        self._draw_rounded_pill(0.0, 0.0, float(width), float(height), radius, pill_color)
-        countdown_seconds = getattr(self, "_countdown_seconds", None)
-
         font = self._scaled_font(scaling)
-        padding = 7.0 * scaling
-        display_word = self._word
-        if countdown_seconds is not None:
-            minutes, seconds = divmod(max(0, countdown_seconds), 60)
+        remaining = self._countdown_seconds
+        display_word = visuals.SILENCE_WORD if self._silence else self._word
+        if remaining is not None:
+            minutes, seconds = divmod(max(0, remaining), 60)
             display_word = f"{minutes}:{seconds:02d}"
-        word_width = float(font.measure(display_word))
-        word_x = float(width) - padding
-        center_y = float(height) / 2.0
-        self.create_text(
-            word_x,
-            center_y,
-            text=display_word,
-            fill=word_color,
-            font=font,
-            anchor="e",
+        wave_width = max(1, (width-font.measure(display_word))/scaling-21)
+        bitmap = visuals.draw_voice_capsule(
+            width=width, height=height, scale=scaling, wave_width=wave_width,
+            level=self._amplitude, listening=self._listening, silence=self._silence,
+            finishing=self._finishing, enabled=self._enabled,
+            countdown=remaining is not None and remaining <= 30,
+            frame=round(self._phase/.42), background=SURFACE_BG,
         )
+        self._photo = ImageTk.PhotoImage(bitmap, master=self)
+        self.create_image(0, 0, image=self._photo, anchor="nw")
+        self.create_text(width-7*scaling, height/2, text=display_word,
+                         fill=visuals.AMBER if remaining is not None and remaining <= 30 else self._colors()[2],
+                         font=font, anchor="e")
 
-        line_left = padding
-        line_right = max(
-            line_left + scaling,
-            word_x - word_width - (7.0 * scaling),
-        )
-        point_count = 18
-        amplitude_px = self._amplitude * 6.2 * scaling
-        points: list[float] = []
-        for index in range(point_count):
-            progress = index / (point_count - 1)
-            x = line_left + ((line_right - line_left) * progress)
-            envelope = math.sin(math.pi * progress) ** 0.7
-            wave = (
-                math.sin((progress * math.tau * 1.8) + self._phase)
-                + 0.35 * math.sin((progress * math.tau * 3.7) - (self._phase * 0.7))
-            ) / 1.35
-            y = center_y - (amplitude_px * envelope * wave)
-            points.extend((x, y))
-        self.create_line(
-            *points,
-            fill=line_color,
-            width=max(1.0, 1.35 * scaling),
-            capstyle=tk.ROUND,
-            joinstyle=tk.ROUND,
-            smooth=True,
-            splinesteps=8,
-        )
-
-    def _draw_rounded_pill(
-        self,
-        left: float,
-        top: float,
-        right: float,
-        bottom: float,
-        radius: float,
-        color: str,
-        *,
-        outline: str = "",
-        outline_width: float = 1.0,
-    ) -> None:
-        self.create_polygon(
-            left + radius,
-            top,
-            right - radius,
-            top,
-            right,
-            top,
-            right,
-            bottom,
-            right - radius,
-            bottom,
-            left + radius,
-            bottom,
-            left,
-            bottom,
-            left,
-            top,
-            fill=color,
-            outline=outline,
-            width=outline_width,
-            smooth=True,
-            splinesteps=24,
-        )
+    def redraw(self) -> None:
+        try:
+            self._render()
+        except tk.TclError:
+            pass
 
 PRESENTATION_TAG_STYLES: dict[str, dict[str, object]] = {
-    "heading_1": {"foreground": "#8EC5FF", "spacing1": 10, "spacing3": 6},
-    "heading_2": {"foreground": "#A9D4FF", "spacing1": 9, "spacing3": 5},
-    "heading_3": {"foreground": "#C5E2FF", "spacing1": 8, "spacing3": 4},
+    "heading_1": {"foreground": CONTENT_COLOR, "spacing1": 12, "spacing3": 5},
+    "heading_2": {"foreground": CONTENT_COLOR, "spacing1": 10, "spacing3": 4},
+    "heading_3": {"foreground": POPUP_SOURCE_COLOR, "spacing1": 8, "spacing3": 4},
     "bold": {"foreground": "#FFFFFF"},
     "italic": {"foreground": "#AFC0D2"},
+    "strikethrough": {"overstrike": True},
     "paragraph": {"spacing3": 10},
     "list": {"spacing1": 1, "spacing3": 4},
     "retrieval_spacer": {"spacing1": 0, "spacing3": 0},
@@ -660,8 +798,12 @@ class BaseDialog:
         primary_surface_host: PrimarySurfaceHost | None = None,
         primary_surface_lease: PrimarySurfaceLease | None = None,
         mount_primary_content: bool = True,
+        unbound: bool = False,
     ) -> None:
         del track_dialog_state
+        if unbound and on_close_request is not None:
+            raise ValueError("unbound dialog cannot have a close callback")
+        self._unbound = unbound
         self.pending_tasks: list[str] = []
         self._valid = True
         self.width = width
@@ -701,14 +843,9 @@ class BaseDialog:
             self._painter.draw(idle_color)
 
             self.surface = tk.Frame(self.canvas, bg=surface_color, bd=0, highlightthickness=0)
-            self._surface_window = self.canvas.create_window(
-                surface_inset,
-                surface_inset,
-                anchor="nw",
-                window=self.surface,
-                width=max(1, width - surface_inset * 2),
-                height=max(1, height - surface_inset * 2),
-            )
+            # Canvas window items defer child sizing until the canvas maps.
+            # Place the child so Tk can lay out the withdrawn surface.
+            self._place_surface(width, height, surface_inset)
             self.canvas.bind("<Configure>", self._on_canvas_configure, add="+")
             self.main_frame = self.surface
 
@@ -725,7 +862,7 @@ class BaseDialog:
             if mount_primary_content:
                 if not primary_surface_host.mount(primary_surface_lease, self):
                     raise RuntimeError("primary surface content could not be mounted")
-                if show_on_create:
+                if show_on_create and not self._unbound:
                     primary_surface_host.show(primary_surface_lease)
         except Exception:
             self._valid = False
@@ -774,6 +911,8 @@ class BaseDialog:
 
     def show(self) -> bool:
         """Reveal a fully built dialog after a withdrawn construction."""
+        if self._unbound:
+            return False
         return self._primary_surface_host.show(self._primary_surface_lease)
 
     def current_bounds(self) -> PopupBounds | None:
@@ -824,6 +963,8 @@ class BaseDialog:
         self,
         visibility: Literal["hidden", "visible_activate", "visible_no_activate"],
     ) -> bool:
+        if self._unbound:
+            return False
         return self._primary_surface_host.apply_visibility(visibility)
 
     def native_owns_foreground(self) -> bool:
@@ -836,8 +977,20 @@ class BaseDialog:
     def _hide_from_task_switcher(self) -> bool:
         return self._primary_surface_host.hide_from_task_switcher()
 
+    @property
+    def is_unbound(self) -> bool:
+        return self._unbound
+
+    def bind_close_request(self, callback: Callable[[], None]) -> None:
+        if not self._unbound:
+            raise RuntimeError("dialog already bound")
+        self._on_close_request = callback
+        self._unbound = False
+
     def request_close(self) -> str | None:
         """Emit the semantic close request; only the presenter destroys views."""
+        if self._unbound:
+            return "break"
         if not self.is_primary_content_mounted():
             return None
         if self._on_close_request is not None:
@@ -856,8 +1009,16 @@ class BaseDialog:
         self._primary_surface_host.resize(width, height, x=x, y=y)
 
     def _on_canvas_configure(self, event) -> None:
-        actual_width = max(1, int(event.width))
-        actual_height = max(1, int(event.height))
+        self._layout_surface(int(event.width), int(event.height))
+
+    def layout_withdrawn_content(self) -> None:
+        self.root.update_idletasks()
+        self._layout_surface(self.canvas.winfo_width(), self.canvas.winfo_height())
+        self.root.update_idletasks()
+
+    def _layout_surface(self, width: int, height: int) -> None:
+        actual_width = max(1, width)
+        actual_height = max(1, height)
         width_scale = actual_width / self.width if self.width else 1.0
         height_scale = actual_height / self.height if self.height else 1.0
         observed_scale = max(0.1, min(width_scale, height_scale))
@@ -870,30 +1031,33 @@ class BaseDialog:
             radius=corner_radius,
             inset=border_inset,
         )
-        self.canvas.coords(self._surface_window, surface_inset, surface_inset)
-        self.canvas.itemconfigure(
-            self._surface_window,
-            width=max(1, actual_width - surface_inset * 2),
-            height=max(1, actual_height - surface_inset * 2),
-        )
+        self._place_surface(actual_width, actual_height, surface_inset)
         self._flash_controller.redraw()
+
+    def _place_surface(self, width: int, height: int, inset: int) -> None:
+        self.surface.place(x=inset, y=inset, width=max(1, width - inset * 2), height=max(1, height - inset * 2))
 
     def run_dialog(self) -> None:
         self.lifecycle.run_dialog()
 
 
 class _Tooltip:
-    def __init__(self, widget, text: str, lifecycle: DialogLifecycle, delay_ms: int = 350) -> None:
+    def __init__(
+        self, widget, text: str, lifecycle: DialogLifecycle, delay_ms: int = 350, *,
+        show_on_focus: bool = True, can_show: Callable[[], bool] | None = None,
+    ) -> None:
         self.widget = widget
         self.text = text
         self.lifecycle = lifecycle
         self.delay_ms = delay_ms
+        self._can_show = can_show
         self._window: tk.Toplevel | None = None
         self._job: str | None = None
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
-        widget.bind("<FocusIn>", self._schedule, add="+")
-        widget.bind("<FocusOut>", self._hide, add="+")
+        if show_on_focus:
+            widget.bind("<FocusIn>", self._schedule, add="+")
+            widget.bind("<FocusOut>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
 
     def _schedule(self, _event=None) -> None:
@@ -902,7 +1066,12 @@ class _Tooltip:
 
     def _show(self) -> None:
         self._job = None
-        if self._window is not None:
+        if self._window is not None or (self._can_show is not None and not self._can_show()):
+            return
+        try:
+            if not self.widget.winfo_viewable():
+                return
+        except tk.TclError:
             return
         x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 8
@@ -997,8 +1166,8 @@ STANDARD_RESULT_ACTIONS: tuple[ResultActionSpec, ...] = (
         tooltip="Copy result (Ctrl+C)",
         active_icon=CHECK_ICON,
         active_tooltip="Copy accepted (Ctrl+C)",
-        active_color="#00B04F",
-        active_hover_color="#00B04F",
+        active_color=POPUP_ACTION_SUCCESS_COLOR,
+        active_hover_color=POPUP_ACTION_SUCCESS_COLOR,
     ),
     ResultActionSpec(slot_id="paste", icon=PASTE_ICON, tooltip="Paste result to target"),
     ResultActionSpec(
@@ -1007,8 +1176,18 @@ STANDARD_RESULT_ACTIONS: tuple[ResultActionSpec, ...] = (
         tooltip="Archive result (Ctrl+S)",
         active_icon=CHECK_ICON,
         active_tooltip="Archive accepted (Ctrl+S)",
-        active_color="#00B04F",
-        active_hover_color="#00B04F",
+        active_color=POPUP_ACTION_SUCCESS_COLOR,
+        active_hover_color=POPUP_ACTION_SUCCESS_COLOR,
+    ),
+    ResultActionSpec(
+        slot_id="regenerate",
+        icon="↻",
+        tooltip="Regenerate result (Ctrl+R)",
+    ),
+    ResultActionSpec(
+        slot_id="refine",
+        icon="\uE70F",
+        tooltip="Refine dictation (Ctrl+P)",
     ),
     ResultActionSpec(
         slot_id="follow_up",
@@ -1054,7 +1233,8 @@ class StandardResultActions:
                 None,
                 width=24,
                 tooltip=spec.tooltip,
-                overflow=spec.slot_id in {"paste", "archive"},
+                overflow=spec.slot_id in {"paste", "archive", "regenerate", "refine"},
+                state="disabled",
             )
             for spec in STANDARD_RESULT_ACTIONS
         }
@@ -1066,13 +1246,21 @@ class StandardResultActions:
         on_copy: Callable[[], None] | None = None,
         on_paste: Callable[[], None] | None = None,
         on_archive: Callable[[], None] | None = None,
+        on_regenerate: Callable[[], None] | None = None,
+        on_refine: Callable[[], None] | None = None,
         on_follow_up: Callable[[], None] | None = None,
+        enable_bound_actions: bool = True,
     ) -> None:
-        self._set_command("speaker", on_speak)
-        self._set_command("copy", on_copy)
-        self._set_command("paste", on_paste)
-        self._set_command("archive", on_archive)
-        self._set_command("follow_up", on_follow_up)
+        commands: dict[ResultActionId, Callable[[], None] | None] = {
+            "speaker": on_speak, "copy": on_copy, "paste": on_paste, "archive": on_archive,
+            "regenerate": on_regenerate, "refine": on_refine, "follow_up": on_follow_up,
+        }
+        for slot_id, command in commands.items():
+            self._buttons[slot_id].configure(command=command)
+            self._has_command[slot_id] = command is not None
+            if enable_bound_actions:
+                self._baseline_enabled[slot_id] = command is not None
+            self._apply_enabled(slot_id)
 
     def set_speaker_active(self, active: bool) -> None:
         self._set_active("speaker", active)
@@ -1107,19 +1295,16 @@ class StandardResultActions:
             self._baseline_enabled[slot_id] = slot_id in available
             self._apply_enabled(slot_id)
 
-    def _set_command(self, slot_id: ResultActionId, command: Callable[[], None] | None) -> None:
-        self._buttons[slot_id].configure(command=command)
-        self._has_command[slot_id] = command is not None
-        self._baseline_enabled[slot_id] = command is not None
-        self._apply_enabled(slot_id)
-
     def _apply_enabled(self, slot_id: ResultActionId) -> None:
         enabled = (
             self._has_command[slot_id]
             and self._baseline_enabled[slot_id]
             and self._operation_enabled[slot_id]
         )
-        self._buttons[slot_id].configure(state="normal" if enabled else "disabled")
+        state = "normal" if enabled else "disabled"
+        button = self._buttons[slot_id]
+        if button.cget("state") != state:
+            button.configure(state=state)
 
     def _set_active(self, slot_id: ResultActionId, active: bool) -> None:
         spec = self._specs[slot_id]
@@ -1132,8 +1317,8 @@ class StandardResultActions:
         if not active:
             return {
                 "text": spec.icon,
-                "fg_color": ACTION_COLOR,
-                "hover_color": ACTION_HOVER_COLOR,
+                "fg_color": "transparent",
+                "hover_color": POPUP_ACTION_HOVER_COLOR,
                 "text_color": CONTENT_COLOR,
             }
         return {
@@ -1144,8 +1329,158 @@ class StandardResultActions:
         }
 
 
+class _PopupActionButton(ctk.CTkButton):
+    """Expose the action to Tk keyboard traversal with a visible focus ring."""
+
+    def __init__(self, master, **kwargs) -> None:
+        super().__init__(master, border_color="#8EC5FF", **kwargs)
+        takefocus = self.register(lambda _path: int(self.cget("state") == "normal"))
+        tk.Frame.configure(self, takefocus=takefocus)
+        tk.Misc.bind(self, "<FocusIn>", lambda _event: self.configure(border_width=2), add="+")
+        tk.Misc.bind(self, "<FocusOut>", lambda _event: self.configure(border_width=0), add="+")
+        for key in ("<Return>", "<KP_Enter>", "<space>"):
+            tk.Misc.bind(self, key, self._invoke_from_keyboard, add="+")
+
+    def _invoke_from_keyboard(self, _event) -> str:
+        self.invoke()
+        return "break"
+
+
+class _SpeechSpeedButton(_PopupActionButton):
+    """Cycle on a click, or preview a preset by holding and dragging."""
+
+    def __init__(self, master, *, surface, lifecycle, **kwargs) -> None:
+        super().__init__(master, **kwargs)
+        self._surface = surface
+        self._lifecycle = lifecycle
+        self._selected: SpeechSpeed | None = None
+        self._set_speed: Callable[[SpeechSpeed], None] | None = None
+        self._press_x: int | None = None
+        self._drag_started = False
+        self._hold_job: str | None = None
+        self._slider: ctk.CTkFrame | None = None
+        self._stops: list[ctk.CTkLabel] = []
+        self._track: list[ctk.CTkFrame] = []
+        self._preview = 0
+        self.tooltip = _Tooltip(
+            self, "按一下切換朗讀速度", lifecycle, can_show=lambda: not self.gesture_active,
+        )
+        self.bind("<B1-Motion>", self._drag, add="+")
+        self.bind("<ButtonRelease-1>", self._release, add="+")
+        tk.Misc.bind(self, "<Escape>", self._escape, add="+")
+        tk.Misc.bind(self, "<FocusOut>", lambda _event: self.cancel_gesture(), add="+")
+        tk.Misc.bind(self, "<Destroy>", lambda _event: self.cancel_gesture(), add="+")
+
+    def set_preset(self, selected: SpeechSpeed | None, callback: Callable[[SpeechSpeed], None]) -> None:
+        if selected != self._selected:
+            self.cancel_gesture()
+        self._selected = selected
+        self._set_speed = callback
+
+    @property
+    def gesture_active(self) -> bool:
+        return self._press_x is not None
+
+    def _clicked(self, event=None) -> None:
+        if event is None or self.cget("state") != "normal" or self._press_x is not None:
+            return
+        self._press_x = event.x_root
+        self.tooltip._hide()
+        self.focus_set()
+        self._hold_job = self._lifecycle.schedule(350, self._show_slider)
+
+    def _show_slider(self) -> None:
+        self._hold_job = None
+        if self._press_x is None or self.cget("state") != "normal":
+            return
+        slider = ctk.CTkFrame(self._surface, width=1, height=1, fg_color=SURFACE_BG,
+                              border_width=1, border_color=POPUP_ACTION_HOVER_COLOR, corner_radius=6)
+        self._slider = slider
+        for index, label in enumerate(POPUP_SPEED_LABELS.values()):
+            stop = ctk.CTkLabel(slider, text=label, width=39, height=22, corner_radius=4,
+                                font=ctk.CTkFont(family=TC_FONT_FAMILY, size=11))
+            stop.grid(row=0, column=index, padx=2, pady=(3, 1))
+            track = ctk.CTkFrame(slider, width=1, height=2, corner_radius=0)
+            track.grid(row=1, column=index, padx=1, pady=(0, 4), sticky="ew")
+            self._stops.append(stop)
+            self._track.append(track)
+        self._highlight(self._start_index())
+        slider.update_idletasks()
+        if self._slider is not slider:
+            return
+        cell_x, _, cell_width, _ = slider.grid_bbox(self._start_index(), 0)
+        x = self._press_x - self._surface.winfo_rootx() - (cell_x + cell_width // 2)
+        y = self.winfo_rooty() - self._surface.winfo_rooty() + self.winfo_height() + 3
+        max_x = self._surface.winfo_width() - slider.winfo_reqwidth()
+        tk.Place.place_configure(slider, x=max(0, min(x, max_x)), y=y)
+        slider.lift()
+
+    def _start_index(self) -> int:
+        return tuple(POPUP_SPEED_LABELS).index(self._selected) if self._selected is not None else 0
+
+    def _highlight(self, index: int) -> None:
+        self._preview = index
+        for slot, stop in enumerate(self._stops):
+            stop.configure(fg_color="#325779" if slot == index else "transparent")
+            self._track[slot].configure(
+                fg_color="#8EC5FF" if slot == index else POPUP_ACTION_HOVER_COLOR,
+            )
+
+    def _drag(self, event) -> None:
+        if self._slider is None or self._press_x is None:
+            return
+        if not self._drag_started and abs(event.x_root - self._press_x) < 3:
+            return
+        self._drag_started = True
+        pointer_x = event.x_root - self._slider.winfo_rootx()
+
+        def distance(index: int) -> float:
+            cell_x, _, width, _ = self._slider.grid_bbox(index, 0)
+            return abs(pointer_x - (cell_x + width / 2))
+
+        self._highlight(min(range(len(self._stops)), key=distance))
+
+    def _release(self, event) -> None:
+        if self._press_x is None:
+            return
+        was_held = self._slider is not None
+        self._drag(event)
+        preset = tuple(POPUP_SPEED_LABELS)[self._preview]
+        self.cancel_gesture()
+        if self.cget("state") != "normal":
+            return
+        if was_held:
+            if preset != self._selected and self._set_speed is not None:
+                self._set_speed(preset)
+        elif self.winfo_rootx() <= event.x_root < self.winfo_rootx() + self.winfo_width():
+            if self.winfo_rooty() <= event.y_root < self.winfo_rooty() + self.winfo_height():
+                self.invoke()
+
+    def _escape(self, _event) -> str | None:
+        if self._press_x is not None:
+            self.cancel_gesture()
+            return "break"
+        return None
+
+    def cancel_gesture(self) -> None:
+        self._press_x = None
+        self._drag_started = False
+        if self._hold_job is not None:
+            self._lifecycle.cancel(self._hold_job)
+            self._hold_job = None
+        if self._slider is not None:
+            self._slider.destroy()
+            self._slider = None
+        self._stops.clear()
+        self._track.clear()
+
+
 class BaseResultSurface:
-    def __init__(self, dialog: BaseDialog) -> None:
+    def __init__(
+        self, dialog: BaseDialog, *,
+        key_state_reader: KeyboardStateReader = lambda _token: None,
+        deferred: bool = False,
+    ) -> None:
         self.dialog = dialog
         self.root = dialog.surface
         self.root.grid_columnconfigure(0, weight=1)
@@ -1167,52 +1502,230 @@ class BaseResultSurface:
         self._rendered_pinned_state: bool | None = None
         self._last_model: PopupPresentationModel | None = None
         self._clipboard_choice: Callable[[str], None] | None = None
-        self._build()
+        self._clipboard_confirmed_ids: set[str] = set()
+        self._keyboard_confirm = KeyboardConfirmGate(
+            key_down_reader=lambda: key_state_reader("enter") is not False,
+        )
+        self.pending_build_steps = deque(self._build_steps())
+        self._keyboard_confirm_installed = False
+        if not deferred:
+            self.finish_deferred_build()
+
+    def build_next_step(self) -> None:
+        self.pending_build_steps.popleft()()
+
+    def finish_deferred_build(self) -> None:
+        while self.pending_build_steps:
+            self.build_next_step()
+        if not self._keyboard_confirm_installed:
+            self._install_keyboard_confirm()
+            self._keyboard_confirm_installed = True
+
+    @staticmethod
+    def _descendant(widget: object, parent: object) -> bool:
+        while widget is not None:
+            if widget is parent:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _refresh_keyboard_focus(self) -> None:
+        try:
+            focused = self.dialog.root.focus_get()
+            inside = self.dialog.is_primary_content_mounted() and (focused is self.dialog.root or self._descendant(focused, self.root))
+        except tk.TclError:
+            inside = False
+        self._keyboard_confirm.focus_changed(inside)
+
+    def _install_keyboard_confirm(self) -> None:
+        tag = f"ClipAIRecoveryConfirm{id(self)}"
+        sequences = ("<KeyPress-Return>", "<KeyRelease-Return>", "<KeyPress-KP_Enter>", "<KeyRelease-KP_Enter>", "<FocusIn>", "<FocusOut>")
+        def press(event):
+            self._refresh_keyboard_focus()
+            self._keyboard_confirm.press(state=event.state)
+            return "break" if self._clipboard_available() else None
+        def release(event):
+            self._refresh_keyboard_focus()
+            accepted = self._keyboard_confirm.release(state=event.state)
+            if accepted and self._clipboard_available():
+                self._choose_clipboard()
+            return "break" if self._clipboard_available() else None
+        interpreter_root = self.root._root()
+        commands: list[tuple[str, str]] = []
+        focus_job: str | None = None
+
+        def refresh_focus():
+            nonlocal focus_job
+            focus_job = None
+            self._refresh_keyboard_focus()
+
+        def focus_changed(_event):
+            nonlocal focus_job
+            if focus_job is None:
+                focus_job = self.root.after_idle(refresh_focus)
+
+        def cleanup(event):
+            if event.widget is not self.root:
+                return
+            if focus_job is not None:
+                self.root.after_cancel(focus_job)
+            for sequence, funcid in commands:
+                try:
+                    interpreter_root.unbind_class(tag, sequence)
+                    interpreter_root.deletecommand(funcid)
+                except tk.TclError:
+                    pass
+
+        self.root.bind("<Destroy>", cleanup, add="+")
+        for sequence in sequences:
+            callback = press if "KeyPress" in sequence else release if "KeyRelease" in sequence else focus_changed
+            commands.append((sequence, self.root.bind_class(tag, sequence, callback)))
+
+        def attach(widget):
+            widget.bindtags((tag, *widget.bindtags()))
+            for child in widget.winfo_children():
+                attach(child)
+
+        attach(self.root)
+
+    def _clipboard_available(self) -> bool:
+        model = self._last_model
+        return bool(model is not None and model.input_recovery_id and model.clipboard_choice_available and self.dialog.is_primary_content_mounted())
 
     def bind_clipboard_choice(self, callback: Callable[[str], None]) -> None:
         self._clipboard_choice = callback
 
     def _choose_clipboard(self) -> None:
         model = self._last_model
-        if model is not None and model.input_recovery_id and model.clipboard_choice_available and self._clipboard_choice is not None:
+        if self._clipboard_available() and model.input_recovery_id not in self._clipboard_confirmed_ids and self._clipboard_choice is not None:
+            self._clipboard_confirmed_ids.add(model.input_recovery_id)
             self.clipboard_choice_button.configure(state="disabled", text="正在接續…")
             self._clipboard_choice(model.input_recovery_id)
+
+    def render_audio_controls(self, available, learning, segments, state, play, speed) -> None:
+        if not available:
+            self.audio_speed_button.cancel_gesture()
+            self.audio_speed_button.pack_forget()
+            for button in self.audio_targets.values():
+                button.pack_forget()
+            return
+        if getattr(self, "_last_model", None) is not None and not self._last_model.speaking:
+            self.set_action_tooltip("speaker", "朗讀選取文字或重聽單字與例句 (Ctrl+Q)" if learning else "朗讀選取文字或全文 (Ctrl+Q)")
+        textbox = self.content_text._textbox
+        inline_targets = set()
+        start = "1.0"
+        for target, segment in zip(("word", "example"), segments):
+            match = textbox.search(add_display_break_hints(segment), start, stopindex="end")
+            if not match:
+                continue
+            end = textbox.index(f"{match} lineend")
+            start = textbox.index(f"{end} +1c")
+            inline = self.inline_audio.get(target)
+            if inline is None or not inline.winfo_exists():
+                inline = _PopupActionButton(
+                    textbox,
+                    text=SPEAKER_ICON,
+                    width=22,
+                    height=20,
+                    corner_radius=5,
+                    bg_color=SURFACE_BG,
+                    fg_color="transparent",
+                    hover_color=POPUP_ACTION_HOVER_COLOR,
+                    text_color=POPUP_SOURCE_COLOR,
+                    font=ctk.CTkFont(family=ACTION_ICON_FONT_FAMILY, size=11),
+                )
+                tooltip = _Tooltip(
+                    inline, "聽單字" if target == "word" else "聽例句",
+                    self.dialog.lifecycle, show_on_focus=False,
+                )
+                tk.Misc.bind(inline, "<FocusIn>", tooltip._schedule, add="+")
+                tk.Misc.bind(inline, "<FocusOut>", tooltip._hide, add="+")
+                tk.Misc.bind(inline, "<Destroy>", tooltip._hide, add="+")
+                textbox.configure(state="normal")
+                textbox.window_create(end, window=inline, padx=4, align="center")
+                textbox.configure(state="disabled")
+                self.inline_audio[target] = inline
+            inline.configure(command=lambda value=target: play(value))
+            inline_targets.add(target)
+        selected = (state.learning_speed if learning else None) or state.selected_speed
+        pending = state.pending_learning_speed if learning else state.pending_speed
+
+        presets = tuple(POPUP_SPEED_LABELS)
+        next_speed = presets[0]
+        if selected is not None:
+            next_speed = presets[(presets.index(selected) + 1) % len(presets)]
+        shown_speed = pending or selected
+        self.audio_speed_button.set_preset(selected, speed)
+        self.audio_speed_button.configure(
+            text=POPUP_SPEED_LABELS[shown_speed] if shown_speed is not None else "語速",
+            command=lambda: speed(next_speed),
+            state="disabled" if state.update_pending else "normal",
+        )
+        self.set_action_tooltip(
+            "audio_speed",
+            "正在儲存語速" if state.update_pending else f"按一下切換至 {POPUP_SPEED_LABELS[next_speed]}，按住可拖曳調速",
+        )
+        self.audio_speed_button.pack(
+            side="left", after=self._action_buttons["speaker"], padx=(0, 5),
+        )
+
+        for target, button in self.audio_targets.items():
+            if learning and segments and target not in inline_targets:
+                button.configure(command=lambda value=target: play(value))
+                button.pack(side="left", padx=(0, 3))
+            else:
+                button.pack_forget()
 
     def render(self, model: PopupPresentationModel) -> None:
         """Render the content-free Popup model through field-group diffs."""
         previous = self._last_model
         if previous is None or (previous.input_recovery_id, previous.clipboard_choice_available) != (model.input_recovery_id, model.clipboard_choice_available):
+            gate = getattr(self, "_keyboard_confirm", None)
+            if gate is not None:
+                self._refresh_keyboard_focus()
+                gate.restart()
             if model.clipboard_choice_available:
-                self.clipboard_choice_button.configure(state="normal", text="使用剪貼簿執行")
+                confirmed = model.input_recovery_id in getattr(self, "_clipboard_confirmed_ids", set())
+                self.clipboard_choice_button.configure(state="disabled" if confirmed else "normal", text="正在接續…" if confirmed else "使用剪貼簿執行（Enter）")
                 self.clipboard_choice_button.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 2))
             else:
+                if gate is not None and self._descendant(self.dialog.root.focus_get(), self.clipboard_choice_button):
+                    self.content_text.focus_set()
                 self.clipboard_choice_button.grid_remove()
         if previous is None or _popup_header_group(previous) != _popup_header_group(model):
             self.set_pinned_state(model.pinned)
-            self.set_title(model.title)
-            self.set_source_preview(model.source_preview)
-            self.set_model(model.model)
-            self.set_back_available(model.back)
-            self.configure_action_contract(model.contract, model.input_source)
+            self._set_title(model.title)
+            self._set_source_preview(model.source_preview)
+            self._set_model(model.model)
+            self._set_back_available(model.back)
+            self._configure_action_contract(model.contract, model.input_source)
         if previous is None or previous.enabled_actions != model.enabled_actions:
-            self.set_available_actions(model.enabled_actions)
+            self._set_available_actions(model.enabled_actions)
         if previous is None or previous.speaking != model.speaking:
-            self.set_speaker_active(model.speaking)
+            self._set_speaker_active(model.speaking)
         if previous is None or previous.feedback != model.feedback:
             if model.feedback is None:
-                self.hide_feedback()
+                self._hide_feedback()
             else:
-                self.configure_feedback(
+                self._configure_feedback(
                     model.feedback.contract,
                     model.feedback.state,
                     model.feedback.message,
                     self._feedback_submit,
                 )
         if model.guidance and (previous is None or not previous.guidance):
-            self.show_action_guidance_hint()
+            self._show_action_guidance_hint()
+        elif previous is not None and previous.guidance and not model.guidance:
+            self._hide_action_guidance_hint()
         self._last_model = model
 
-    def _build(self) -> None:
+    def _build_steps(self) -> tuple[Callable[[], None], ...]:
+        return (
+            self._build_header, self._build_actions, self._build_content,
+            self._build_footer, self._build_feedback, self._build_follow_up,
+        )
+
+    def _build_header(self) -> None:
         self.header = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.header.grid(row=0, column=0, sticky="ew", padx=9, pady=(3, 0))
         self.header.grid_columnconfigure(0, weight=1)
@@ -1270,7 +1783,7 @@ class BaseResultSurface:
             hover_color="#3A3A3A",
             text_color="#8A8A8A",
             font=ctk.CTkFont(family=ACTION_ICON_FONT_FAMILY, size=10, weight="bold"),
-            command=self.dialog.close,
+            command=self.dialog.request_close,
         )
         self.close_button.pack(side="left", padx=(0, 4))
         self.pin_button = ctk.CTkButton(
@@ -1283,12 +1796,13 @@ class BaseResultSurface:
             hover_color="#3A3A3A",
             text_color="#8A8A8A",
             font=ctk.CTkFont(family=ACTION_ICON_FONT_FAMILY, size=10),
-            command=self.toggle_pin,
+            command=None if self.dialog.is_unbound else self.toggle_pin,
         )
         self.pin_button.pack(side="left")
         self._pin_tooltip = _Tooltip(self.pin_button, "Keep open (Ctrl+E or double-click header)", self.dialog.lifecycle)
         self.dialog.enable_drag(self.header, self.title_area, self.title_label)
 
+    def _build_actions(self) -> None:
         self.actions = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.actions.grid(row=1, column=0, sticky="ew", padx=9, pady=(0, 0))
         self.overflow_actions = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
@@ -1315,7 +1829,6 @@ class BaseResultSurface:
             side="right",
             padx=(12, 0),
         )
-        self.voice_input_button.pack(side="left", padx=(0, 5))
         self.action_status_label = ctk.CTkLabel(
             self.actions,
             text="",
@@ -1334,16 +1847,17 @@ class BaseResultSurface:
             self.dialog.lifecycle,
         )
 
+    def _build_content(self) -> None:
         self.source_label = ctk.CTkLabel(
             self.root,
             text="",
             anchor="w",
             justify="left",
             font=ctk.CTkFont(family=TC_FONT_FAMILY, size=POPUP_FONT_SIZES["interface"]),
-            text_color=ANALYZING_COLOR,
+            text_color=POPUP_SOURCE_COLOR,
             wraplength=0,
         )
-        self.source_label.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 0))
+        self.source_label.grid(row=3, column=0, sticky="ew", padx=12, pady=(3, 2))
 
         self.content_text = _PresentationTextbox(
             self.root,
@@ -1358,7 +1872,16 @@ class BaseResultSurface:
             scrollbar_button_hover_color="#5A5A5A",
             height=170,
             pady=0,
+            spacing2=3,
         )
+        install_ime_halfwidth_punctuation_fix(self.content_text)
+        install_select_all_shortcut(self.content_text)
+        self._rendered_content = RenderedContent()
+        install_script_aware_word_selection(
+            self.content_text,
+            block_ranges=lambda: self._rendered_content.block_ranges,
+        )
+        self._install_content_context_menu()
         self.content_text.grid(row=4, column=0, sticky="nsew", padx=12, pady=(0, 2))
         self.content_text.tag_config("heading", foreground=CONTENT_COLOR)
         self.content_text.tag_config("body", foreground=CONTENT_COLOR)
@@ -1371,7 +1894,25 @@ class BaseResultSurface:
         self.content_text._on_scaling_changed = self._reapply_list_indents
         self._editable_content_changed: Callable[[str], None] | None = None
 
+    def _build_footer(self) -> None:
         self.footer = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
+        self.inline_audio = {}
+        self.audio_speed_button = self.add_action_slot(
+            "audio_speed", "1×", None, width=36,
+            icon=False,
+            button_type=lambda master, **options: _SpeechSpeedButton(
+                master, surface=self.root, lifecycle=self.dialog.lifecycle, **options,
+            ),
+        )
+        self._action_tooltips["audio_speed"] = self.audio_speed_button.tooltip
+        self.audio_speed_button.pack_forget()
+        self.audio_targets = {}
+        for target, label in (("word", "聽單字"), ("example", "聽例句")):
+            button = self.add_action_slot(
+                f"audio_{target}", label, None, width=40, overflow=True, icon=False,
+            )
+            button.pack_forget()
+            self.audio_targets[target] = button
         self.footer.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 2))
         self.footer.grid_columnconfigure(0, weight=1)
 
@@ -1400,6 +1941,7 @@ class BaseResultSurface:
         )
         self.model_label.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
+    def _build_feedback(self) -> None:
         self.feedback_frame = ctk.CTkFrame(
             self.root,
             fg_color="#252525",
@@ -1445,7 +1987,7 @@ class BaseResultSurface:
             )
             button.pack(side="left", padx=(0, 5))
             self.feedback_buttons.append(button)
-        self.feedback_save_case = tk.BooleanVar(value=False)
+        self.feedback_save_case = tk.BooleanVar(master=self.root, value=False)
         self.feedback_case_checkbox = ctk.CTkCheckBox(
             self.feedback_frame,
             text="保留這次案例（包含原文與結果）",
@@ -1481,6 +2023,9 @@ class BaseResultSurface:
             height=28,
             font=ctk.CTkFont(family=TC_FONT_FAMILY, size=POPUP_FONT_SIZES["auxiliary"]),
         )
+        install_ime_halfwidth_punctuation_fix(self.feedback_note)
+        install_select_all_shortcut(self.feedback_note)
+        install_script_aware_word_selection(self.feedback_note)
         self.feedback_note.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.feedback_submit_button = ctk.CTkButton(
             self.feedback_other,
@@ -1496,6 +2041,7 @@ class BaseResultSurface:
         # reduce the canonical result area's height.
         self.dialog.root.bind("<Escape>", self._handle_escape)
 
+    def _build_follow_up(self) -> None:
         self.follow_row = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.follow_row.grid_columnconfigure(0, weight=1)
         self.follow_entry = ctk.CTkEntry(
@@ -1509,6 +2055,9 @@ class BaseResultSurface:
             text_color=CONTENT_COLOR,
             font=ctk.CTkFont(family=TC_FONT_FAMILY, size=POPUP_FONT_SIZES["interface"]),
         )
+        install_ime_halfwidth_punctuation_fix(self.follow_entry)
+        install_select_all_shortcut(self.follow_entry)
+        install_script_aware_word_selection(self.follow_entry)
         self.follow_entry.grid(row=0, column=0, sticky="ew", padx=(0, 7))
         self.follow_send_button = ctk.CTkButton(
             self.follow_row,
@@ -1523,13 +2072,13 @@ class BaseResultSurface:
         )
         self.follow_send_button.grid(row=0, column=1, sticky="e")
 
-    def set_title(self, title: str) -> None:
+    def _set_title(self, title: str) -> None:
         self.title_label.configure(text=title)
 
-    def set_source_preview(self, text: str) -> None:
+    def _set_source_preview(self, text: str) -> None:
         self.source_label.configure(text=ellipsize_source_preview(text))
 
-    def set_model(self, model: str) -> None:
+    def _set_model(self, model: str) -> None:
         self.model_label.configure(text=f"model: {model}")
 
     def set_paste_focus_state(
@@ -1585,7 +2134,7 @@ class BaseResultSurface:
         )
         self.set_action_tooltip("paste", "Popup 未聚焦；Ctrl+V 會使用原剪貼簿內容")
 
-    def configure_action_contract(self, contract: ActionFeedbackContract | None, input_source: str) -> None:
+    def _configure_action_contract(self, contract: ActionFeedbackContract | None, input_source: str) -> None:
         if contract is None:
             self.info_button.pack_forget()
             self._feedback_contract = None
@@ -1596,22 +2145,22 @@ class BaseResultSurface:
         if not self.info_button.winfo_manager():
             self.info_button.pack(side="left", padx=(0, 4), before=self.close_button)
 
-    def show_action_guidance_hint(self) -> None:
+    def _show_action_guidance_hint(self) -> None:
         if self._feedback_contract is not None and self.info_button.winfo_manager():
             if self._guidance_job is not None:
                 self.dialog.lifecycle.cancel(self._guidance_job)
             self.guidance_coachmark_label.configure(text=action_contract_tooltip_text(self._feedback_contract))
             self.guidance_coachmark.place(relx=0.97, y=30, anchor="ne", relwidth=0.82)
             self.guidance_coachmark.lift()
-            self._guidance_job = self.dialog.lifecycle.schedule(3500, self.hide_action_guidance_hint)
+            self._guidance_job = self.dialog.lifecycle.schedule(3500, self._hide_action_guidance_hint)
 
-    def hide_action_guidance_hint(self) -> None:
+    def _hide_action_guidance_hint(self) -> None:
         self.guidance_coachmark.place_forget()
         if self._guidance_job is not None:
             self.dialog.lifecycle.cancel(self._guidance_job)
             self._guidance_job = None
 
-    def configure_feedback(
+    def _configure_feedback(
         self,
         contract: ActionFeedbackContract | None,
         state: FeedbackOperationState,
@@ -1619,7 +2168,7 @@ class BaseResultSurface:
         on_submit: Callable[[FeedbackOutcome, str, str, bool], None] | None,
     ) -> None:
         if contract is None or on_submit is None:
-            self.hide_feedback()
+            self._hide_feedback()
             return
         self._feedback_available = True
         self._feedback_submit = on_submit
@@ -1668,7 +2217,7 @@ class BaseResultSurface:
     ) -> None:
         self._feedback_submit = callback
 
-    def hide_feedback(self) -> None:
+    def _hide_feedback(self) -> None:
         self.close_feedback_overlay()
         self._feedback_available = False
         self._feedback_state = "idle"
@@ -1679,7 +2228,7 @@ class BaseResultSurface:
         if self._feedback_state == "succeeded":
             self.show_action_message("已記錄回饋")
             return True
-        self.hide_action_guidance_hint()
+        self._hide_action_guidance_hint()
         if self._feedback_overlay_open:
             self.close_feedback_overlay()
             return True
@@ -1757,17 +2306,23 @@ class BaseResultSurface:
         on_copy: Callable[[], None] | None = None,
         on_paste: Callable[[], None] | None = None,
         on_archive: Callable[[], None] | None = None,
+        on_regenerate: Callable[[], None] | None = None,
+        on_refine: Callable[[], None] | None = None,
         on_follow_up: Callable[[], None] | None = None,
+        enable_bound_actions: bool = True,
     ) -> None:
         self.standard_actions.configure(
             on_speak=on_speak,
             on_copy=on_copy,
             on_paste=on_paste,
             on_archive=on_archive,
+            on_regenerate=on_regenerate,
+            on_refine=on_refine,
             on_follow_up=on_follow_up,
+            enable_bound_actions=enable_bound_actions,
         )
 
-    def set_available_actions(self, enabled_actions: tuple[str, ...]) -> None:
+    def _set_available_actions(self, enabled_actions: tuple[str, ...]) -> None:
         self.standard_actions.set_available(enabled_actions)
 
     def configure_voice_action(
@@ -1782,6 +2337,8 @@ class BaseResultSurface:
         command: Callable[[], None] | None,
         tooltip: str,
         countdown_seconds: int | None = None,
+        finishing: bool = False,
+        visible: bool = True,
     ) -> None:
         self.voice_input_button.update_state(
             word=word,
@@ -1789,10 +2346,17 @@ class BaseResultSurface:
             listening=listening,
             silence=silence,
             command=command,
-            enabled=enabled,
+            enabled=enabled and visible,
             active=active,
             countdown_seconds=countdown_seconds,
+            finishing=finishing,
         )
+        if not visible:
+            self.voice_input_button.pack_forget()
+            self._action_tooltips["voice_input"]._hide()
+            return
+        if not self.voice_input_button.winfo_manager():
+            self.voice_input_button.pack(side="left", padx=(0, 5), after=self._overflow_button)
         self.set_action_tooltip("voice_input", tooltip)
 
     def insert_follow_up_text(self, text: str) -> None:
@@ -1807,7 +2371,7 @@ class BaseResultSurface:
     def bind_back_action(self, command: Callable[[], None]) -> None:
         self._back_button.configure(command=command)
 
-    def set_back_available(self, enabled: bool) -> None:
+    def _set_back_available(self, enabled: bool) -> None:
         self._back_button.configure(state="normal" if enabled else "disabled")
         if not enabled:
             self._back_button.pack_forget()
@@ -1817,12 +2381,12 @@ class BaseResultSurface:
     def configure_back_action(self, command: Callable[[], None] | None) -> None:
         if command is not None:
             self.bind_back_action(command)
-        self.set_back_available(command is not None)
+        self._set_back_available(command is not None)
 
     def bind_back_shortcut(self, callback: Callable[[object], str]) -> None:
         self.content_text.bind("<Control-z>", callback, add="+")
 
-    def set_speaker_active(self, active: bool) -> None:
+    def _set_speaker_active(self, active: bool) -> None:
         self.standard_actions.set_speaker_active(active)
 
     def set_follow_up_active(self, active: bool) -> None:
@@ -1872,21 +2436,24 @@ class BaseResultSurface:
         icon: bool = True,
         side: Literal["left", "right"] = "left",
         padx: tuple[int, int] = (0, 5),
+        button_type: Callable[..., _PopupActionButton] | None = None,
+        state: Literal["normal", "disabled"] = "normal",
     ) -> ctk.CTkButton:
-        button = ctk.CTkButton(
+        button = (button_type or _PopupActionButton)(
             self.overflow_actions if overflow else self.actions,
             text=label,
             width=width,
             height=22,
             corner_radius=6,
-            fg_color=ACTION_COLOR,
-            hover_color=ACTION_HOVER_COLOR,
+            fg_color="transparent",
+            hover_color=POPUP_ACTION_HOVER_COLOR,
             text_color=text_color,
             font=ctk.CTkFont(
                 family=ACTION_ICON_FONT_FAMILY if icon else TC_FONT_FAMILY,
                 size=10,
             ),
             command=command,
+            state=state,
         )
         button.pack(side=side, padx=padx)
         if tooltip:
@@ -1925,7 +2492,7 @@ class BaseResultSurface:
     def set_content_chunks(self, chunks: list[tuple[str, str]]) -> None:
         self._editable_content_changed = None
         self.content_text.unbind("<<Modified>>")
-        self._canonical_selection_segments = ()
+        self._rendered_content = RenderedContent.from_chunks(chunks)
         self.content_text.configure(state="normal")
         self.content_text.delete("1.0", "end")
         for text, tag in chunks:
@@ -1940,7 +2507,7 @@ class BaseResultSurface:
         caret_offset: int | None = None,
     ) -> None:
         """Render canonical Voice draft text and apply explicit insertion placement."""
-        self._canonical_selection_segments = ()
+        self._rendered_content = RenderedContent.editable(text)
         self._editable_content_changed = on_changed
         self.content_text.unbind("<<Modified>>")
         self.content_text.configure(state="normal")
@@ -1978,16 +2545,46 @@ class BaseResultSurface:
         """Switch the rendered Voice Draft between editable and reading presentation."""
         if editing:
             self.content_text.configure(state="normal")
+            self._strip_break_hints_for_editing()
             if self._editable_content_changed is not None:
                 self.content_text.unbind("<<Modified>>")
                 self.content_text.bind("<<Modified>>", self._notify_editable_content_changed)
             return
         self.content_text.unbind("<<Modified>>")
+        self._apply_break_hints_for_reading()
         self.content_text.configure(state="disabled")
 
-    def semantic_content(self) -> str:
+    def _strip_break_hints_for_editing(self) -> None:
         try:
-            return self.content_text.get("1.0", "end-1c")
+            raw = self.content_text.get("1.0", "end-1c")
+            canonical = strip_display_break_hints(raw)
+            if raw == canonical:
+                return
+            caret = len(strip_display_break_hints(self.content_text.get("1.0", "insert")))
+            self.content_text.delete("1.0", "end")
+            self.content_text.insert("1.0", canonical, "body")
+            self.content_text.mark_set("insert", f"1.0 + {min(caret, len(canonical))} chars")
+            self.content_text.edit_modified(False)
+        except (tk.TclError, AttributeError):
+            return
+
+    def _apply_break_hints_for_reading(self) -> None:
+        try:
+            raw = self.content_text.get("1.0", "end-1c")
+            canonical = strip_display_break_hints(raw)
+            hinted = add_display_break_hints(canonical)
+            if raw == hinted:
+                return
+            self.content_text.delete("1.0", "end")
+            insert_display_text(self.content_text, "1.0", canonical, "body")
+        except (tk.TclError, AttributeError):
+            return
+
+    def semantic_content(self) -> str:
+        if getattr(self, '_editable_content_changed', None) is None:
+            return getattr(self, '_rendered_content', RenderedContent()).canonical_text
+        try:
+            return strip_display_break_hints(self.content_text.get("1.0", "end-1c"))
         except (tk.TclError, AttributeError):
             return ""
 
@@ -2002,7 +2599,10 @@ class BaseResultSurface:
             except (tk.TclError, AttributeError):
                 return (0, 0)
         try:
-            return (len(self.content_text.get("1.0", start)), len(self.content_text.get("1.0", end)))
+            return (
+                len(strip_display_break_hints(self.content_text.get("1.0", start))),
+                len(strip_display_break_hints(self.content_text.get("1.0", end))),
+            )
         except (tk.TclError, AttributeError):
             return (0, 0)
 
@@ -2015,12 +2615,14 @@ class BaseResultSurface:
             pass
         callback = self._editable_content_changed
         if callback is not None:
-            callback(self.semantic_content())
+            text = self.semantic_content()
+            self._rendered_content = RenderedContent.editable(text)
+            callback(text)
 
     def append_content_text(self, text: str, tag: str = "body") -> None:
         if not text:
             return
-        self._canonical_selection_segments = ()
+        self._rendered_content = getattr(self, '_rendered_content', RenderedContent()).appended(text)
         try:
             at_bottom = self.content_text.yview()[1] >= 0.999
         except (tk.TclError, AttributeError, IndexError):
@@ -2035,66 +2637,27 @@ class BaseResultSurface:
                 pass
 
     def set_presentation_document(self, document: PresentationDocument) -> None:
+        scroll_top = self.content_text.yview()[0]
+        self._editable_content_changed = None
         self.content_text.configure(state="normal")
         self.content_text.delete("1.0", "end")
         self._list_indent_prefixes.clear()
-        selection_segments: list[_CanonicalSelectionSegment] = []
-        selection_offset = 0
-
-        def record_selection_segment(display_text: str, canonical_text: str) -> None:
-            nonlocal selection_offset
-            if display_text:
-                selection_segments.append(_CanonicalSelectionSegment(
-                    selection_offset,
-                    display_text,
-                    canonical_text,
-                ))
-                selection_offset += len(display_text)
-
         try:
-            for block_index, block in enumerate(document.blocks):
-                previous_last_char = ""
-                block_tag = "paragraph"
-                prefix = ""
-                if block.kind == "heading":
-                    block_tag = f"heading_{min(max(block.level, 1), 3)}"
-                elif block.kind == "unordered_item":
-                    block_tag, prefix = "list", "• "
-                elif block.kind == "ordered_item":
-                    block_tag, prefix = "list", f"{block.ordinal or 1}. "
-                elif block.kind == "spacer":
-                    block_tag = "retrieval_spacer"
-                indent_tag: str | None = None
-                if prefix:
-                    indent_tag = f"list_indent_{block_index}"
-                    self._list_indent_prefixes[indent_tag] = prefix
-                    configure_hanging_indent(self.content_text, indent_tag, prefix)
-                if prefix:
-                    assert indent_tag is not None
-                    insert_display_text(self.content_text, "end", prefix, (block_tag, indent_tag))
-                    record_selection_segment(prefix, block.canonical_prefix or prefix)
-                canonical_prefix = "" if prefix else block.canonical_prefix
-                for span_index, span in enumerate(block.spans):
-                    tags: tuple[str, ...] = ((block_tag,) if span.style == "plain" else (block_tag, span.style))
-                    if indent_tag is not None:
-                        tags += (indent_tag,)
-                    if previous_last_char and span.text and display_break_opportunity(previous_last_char, span.text[0]):
-                        self.content_text.insert("end", DISPLAY_BREAK_HINT, (*tags, DISPLAY_BREAK_TAG))
-                    insert_display_text(self.content_text, "end", span.text, tags)
-                    canonical_text = span.canonical_text if span.canonical_text is not None else span.text
-                    if span_index == 0:
-                        canonical_text = f"{canonical_prefix}{canonical_text}"
-                    record_selection_segment(span.text, canonical_text)
-                    if span.text:
-                        previous_last_char = span.text[-1]
-                self.content_text.insert("end", "\n", (block_tag,) if indent_tag is None else (block_tag, indent_tag))
-                record_selection_segment("\n", "\n")
+            plan = build_popup_render_plan(document)
+            for tag, prefix in plan.indent_prefixes:
+                self._list_indent_prefixes[tag] = prefix
+                configure_hanging_indent(self.content_text, tag, prefix)
+            for step in plan.steps:
+                self.content_text.insert("end", step.text, step.tags)
         except (tk.TclError, ValueError):
-            selection_segments.clear()
+            plan = None
             self.content_text.delete("1.0", "end")
             insert_display_text(self.content_text, "end", document.fallback_text, "body")
-        self._canonical_selection_segments = tuple(selection_segments)
+        self._rendered_content = RenderedContent.from_plan(document, plan)
         self.content_text.configure(state="disabled")
+        if scroll_top:
+            self.content_text.update_idletasks()
+            self.content_text.yview_moveto(scroll_top)
 
     def _reapply_list_indents(self) -> None:
         for tag, prefix in self._list_indent_prefixes.items():
@@ -2107,22 +2670,48 @@ class BaseResultSurface:
                 leading=True,
                 trailing=True,
             )
-            segments = getattr(self, "_canonical_selection_segments", ())
-            if segments:
+            content = getattr(self, '_rendered_content', RenderedContent())
+            if content.selection_segments:
                 before_selection = strip_display_break_hint_boundaries(
                     self.content_text.get("1.0", "sel.first"),
                     trailing=True,
                 )
-                selected = _canonical_selection_text(
-                    segments,
+                selected = content.project_selection(
                     len(before_selection),
                     len(before_selection) + len(selected_display),
-                ).strip()
+                )
             else:
-                selected = selected_display.strip()
+                selected = selected_display
         except (tk.TclError, AttributeError):
             return None
-        return selected or None
+        return selected if selected.strip() else None
+
+    def bind_content_context_copy(self, callback: Callable[[], None]) -> None:
+        self._content_context_copy = callback
+
+    def _install_content_context_menu(self) -> None:
+        self._content_context_copy: Callable[[], None] | None = None
+        self._content_context_menu = tk.Menu(self.content_text._textbox, tearoff=False)
+        self._content_context_menu.add_command(label="複製", command=self._copy_from_context_menu)
+        self._content_context_menu.add_command(label="全選", command=self._select_all_content)
+        self.content_text.bind("<Button-3>", self._show_content_context_menu, add="+")
+
+    def _copy_from_context_menu(self) -> None:
+        if self.selected_text() is not None and self._content_context_copy is not None:
+            self._content_context_copy()
+
+    def _select_all_content(self) -> None:
+        self.content_text.tag_add("sel", "1.0", "end-1c")
+        self.content_text.mark_set("insert", "end-1c")
+
+    def _show_content_context_menu(self, event) -> str:
+        self._content_context_menu.entryconfigure(
+            0,
+            state="normal" if self.selected_text() is not None and self._content_context_copy is not None else "disabled",
+        )
+        self._content_context_menu.tk_popup(event.x_root, event.y_root)
+        self._content_context_menu.grab_release()
+        return "break"
 
     def bind_header_double_click(self, callback: Callable) -> None:
         for widget in (self.header, self.title_area, self.title_label):
@@ -2135,6 +2724,11 @@ class BaseResultSurface:
     def bind_voice_draft_paste(self, callback: Callable) -> None:
         """Bind before Tk's Text class handler can perform native paste."""
         self.content_text.bind("<Control-v>", callback, add="+")
+
+    def bind_copy_shortcut(self, callback: Callable) -> None:
+        """Route content copy before Tk's native clipboard class handler."""
+        self.content_text.bind("<Control-c>", callback, add="+")
+        self.content_text.bind("<Control-C>", callback, add="+")
 
     def focus_content(self) -> bool:
         """Focus the content widget and report verified toolkit focus truth."""

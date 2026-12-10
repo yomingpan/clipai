@@ -1,6 +1,37 @@
 import pytest
 
+from ClipAI.core.models import ComparisonLabels, OutputProfile
+from ClipAI.services.output_profiles import OutputProfileCatalog
 from ClipAI.services.presentation import MarkdownPresentationParser
+from ClipAI.services.result_processor import ResultProcessor
+
+
+@pytest.mark.parametrize(("original_label", "revised_label"), [("原句：", "改句："), ("原文：", "修正文：")])
+def test_profile_keeps_rewrite_plain_and_marks_both_sides_of_a_comparison(original_label, revised_label) -> None:
+    profile = OutputProfile("comparison", "", comparison_labels=ComparisonLabels(original_label, revised_label))
+    processor = ResultProcessor(OutputProfileCatalog([profile]))
+    text = (
+        "We **discussed** the budget yesterday. Please **reply** soon.\n\n"
+        f"1. {original_label}We discussed about the budget yesterday.\n"
+        f"  {revised_label}We **discussed** the budget yesterday.\n"
+        "  discuss takes a direct object.\n\n"
+        f"2. {original_label}Please answer soon.\n"
+        f"  {revised_label}Please reply soon.\n\n"
+        f"3. {original_label}Please explain me.\n"
+        f"  {revised_label}Please explain to me."
+    )
+
+    result = processor.process(text, profile.id)
+
+    assert result.document is not None
+    assert [
+        [(span.text, span.style) for span in block.spans if span.style != "plain"]
+        for block in result.document.blocks
+    ] == [[], [("about", "strikethrough")], [("answer", "strikethrough"), ("reply", "bold")], [("to", "bold")]]
+    assert result.text.startswith("We discussed the budget yesterday. Please reply soon.\n\n")
+    assert f"{original_label}We discussed ~~about~~ the budget yesterday." in result.text
+    assert f"{revised_label}We discussed the budget yesterday." in result.text
+    assert processor.process(text).text == text
 
 
 @pytest.mark.parametrize(
@@ -31,6 +62,20 @@ def test_supported_markdown_becomes_typed_blocks_and_spans() -> None:
         ("soft", "italic"), (" paragraph.", "plain")
     ]
     assert document.blocks[-1].ordinal == 2
+
+
+@pytest.mark.parametrize("source", ["snake_case_name", "a_b_c", "word__x__word"])
+def test_identifier_underscores_are_not_emphasis(source: str) -> None:
+    document = MarkdownPresentationParser().parse(source)
+    assert [(span.text, span.style) for span in document.blocks[0].spans] == [
+        (source, "plain")
+    ]
+
+
+@pytest.mark.parametrize(("source", "style"), [("**bold**", "bold"), ("_em_", "italic"), ("*em*", "italic"), ("~~removed~~", "strikethrough")])
+def test_emphasis_at_token_boundaries_remains_supported(source: str, style: str) -> None:
+    document = MarkdownPresentationParser().parse(source)
+    assert document.blocks[0].spans[0].style == style
 
 
 def test_supported_markdown_retains_canonical_fragments_for_selection() -> None:

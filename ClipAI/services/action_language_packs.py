@@ -16,6 +16,7 @@ from ClipAI.core.models import (
     ActionLanguageProvenance,
     ActionVersionContext,
     ActionVariant,
+    ComparisonLabels,
     EntryActionRef,
     ExternalFallback,
     FeedbackReason,
@@ -38,6 +39,7 @@ _SEMVER = re.compile(
 )
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 T = TypeVar("T")
+_COMPARISON_MARKERS = ("comparison_original_prefix", "comparison_revised_prefix")
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ class ActionVariantSkeleton:
     output_profile: str | None = None
     prompt_variables: tuple[str, ...] = ("input",)
     feedback_reason_ids: tuple[str, ...] | None = None
+    output_mode: OutputMode | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,8 @@ class OutputProfileSkeleton:
 class EntryPanelCandidateSkeleton:
     action_id: str
     press_type: PressType
+    long_action_id: str | None = None
+    long_press_type: PressType = "long"
 
     @property
     def identity(self) -> str:
@@ -221,6 +226,7 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "press_type": variant.press_type,
                         "output_profile": variant.output_profile,
+                        **({"output_mode": variant.output_mode} if variant.output_mode is not None else {}),
                         "prompt_variables": list(variant.prompt_variables),
                         "feedback_reason_ids": _optional_list(
                             variant.feedback_reason_ids
@@ -265,6 +271,8 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "action_id": candidate.action_id,
                         "press_type": candidate.press_type,
+                        "long_action_id": candidate.long_action_id,
+                        "long_press_type": candidate.long_press_type if candidate.long_action_id else None,
                     }
                     for candidate in category.flagship
                 ],
@@ -272,6 +280,8 @@ def feature_contract_hash(skeleton: FeatureSkeleton) -> str:
                     {
                         "action_id": candidate.action_id,
                         "press_type": candidate.press_type,
+                        "long_action_id": candidate.long_action_id,
+                        "long_press_type": candidate.long_press_type if candidate.long_action_id else None,
                     }
                     for candidate in category.advanced
                 ],
@@ -423,6 +433,7 @@ def _compile_action(
             system_prompt=variant_text.system_prompt,
             prompt=variant_text.prompt,
             output_profile=variant.output_profile,
+            output_mode=variant.output_mode,
             feedback_contract=_compile_feedback(
                 variant_text.feedback,
                 variant.feedback_reason_ids,
@@ -509,18 +520,29 @@ def _compile_profile(
         ordered=False,
     )
     required_markers: list[str] = []
+    comparison_prefixes: dict[str, str] = {}
     for marker in skeleton.markers:
         if marker.kind == "control_token":
             required_markers.append(marker.literal)
             continue
         marker_text = localized_markers[marker.marker_id].literal
         _validate_localized_text(marker_text, f"{path}.markers.{marker.marker_id}")
-        required_markers.append(marker_text)
+        if marker.marker_id in _COMPARISON_MARKERS:
+            comparison_prefixes[marker.marker_id] = marker_text
+        else:
+            required_markers.append(marker_text)
+    comparison_labels = None
+    if comparison_prefixes:
+        original, revised = (comparison_prefixes.get(marker_id) for marker_id in _COMPARISON_MARKERS)
+        if not original or not revised or original == revised:
+            _fail("marker_contract_mismatch", f"{path}.markers", "comparison needs distinct original and revised prefixes")
+        comparison_labels = ComparisonLabels(original, revised)
     return OutputProfile(
         id=skeleton.id,
         instruction=localized.instruction,
         required_markers=tuple(required_markers),
         presentation=skeleton.presentation,
+        comparison_labels=comparison_labels,
     )
 
 
@@ -652,6 +674,12 @@ def _validate_skeleton(skeleton: FeatureSkeleton) -> None:
                 "contract_mismatch",
                 f"skeleton.entry_panel.candidates.{candidate.identity}",
                 "entry panel candidate references an unknown action",
+            )
+        if candidate.long_action_id is not None and candidate.long_action_id not in action_ids:
+            _fail(
+                "contract_mismatch",
+                f"skeleton.entry_panel.candidates.{candidate.identity}.long",
+                "entry panel long candidate references an unknown action",
             )
 
 

@@ -2,6 +2,8 @@ schema_version: 2
 profiles:
 - id: plain_text
   presentation: plain_text
+- id: command_readable
+  presentation: plain_text
 - id: english_learning_compact
   presentation: plain_text
 - id: reading_friction_explain
@@ -27,6 +29,10 @@ profiles:
   - marker_id: key_improvements_heading
     kind: localized
   - marker_id: useful_patterns_heading
+    kind: localized
+  - marker_id: comparison_original_prefix
+    kind: localized
+  - marker_id: comparison_revised_prefix
     kind: localized
 - id: expression_capture
   presentation: markdown_sections
