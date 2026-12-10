@@ -4,7 +4,7 @@ import logging
 
 from ClipAI.core.models import ProcessedResult
 from ClipAI.services.output_profiles import OutputProfileCatalog
-from ClipAI.services.presentation import MarkdownPresentationParser
+from ClipAI.services.presentation import MarkdownPresentationParser, mark_comparisons
 
 _DEBUG_PREFIXES = ("Input:", "Role:", "Goal:", "Constraints:", "Structure:")
 logger = logging.getLogger("clipai.result_processor")
@@ -28,6 +28,8 @@ class ResultProcessor:
             compact.append(line)
             previous_blank = blank
         result = "\n".join(compact).strip()
+        if profile.comparison_labels is not None:
+            result = mark_comparisons(result, profile.comparison_labels)
         missing = [marker for marker in profile.required_markers if marker not in result]
         if missing:
             logger.warning("Output profile %s is missing markers: %s", profile.id, ", ".join(missing))

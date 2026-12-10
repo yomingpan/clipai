@@ -47,6 +47,13 @@ def _resolved_content(value: Any) -> dict[str, Any]:
     return payload
 
 
+def _profile_content(value: Any) -> dict[str, Any]:
+    payload = asdict(value)
+    if payload["comparison_labels"] is None:
+        payload.pop("comparison_labels")
+    return payload
+
+
 def _current_baseline() -> dict[str, Any]:
     action_payload = _load_yaml("actions.yaml")
     profile_payload = _load_yaml("output_profiles.yaml")
@@ -91,7 +98,7 @@ def _current_baseline() -> dict[str, Any]:
             for press_type in ("short", "long")
         },
         "output_profiles": {
-            profile_id: _digest(asdict(bundle.output_profiles.get(profile_id)))
+            profile_id: _digest(_profile_content(bundle.output_profiles.get(profile_id)))
             for profile_id in profile_ids
         },
         "shortcut_matrix": _digest(shortcuts),

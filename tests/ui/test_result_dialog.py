@@ -2401,3 +2401,44 @@ def test_reading_focus_is_visibly_bold_in_real_popup(monkeypatch) -> None:
             dialog.close()
     finally:
         root.destroy()
+
+
+@pytest.mark.integration
+def test_removed_word_has_real_strikethrough_in_popup() -> None:
+    import customtkinter as ctk
+
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.services.result_processor import ResultProcessor
+    from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
+    from ClipAI.ui.text_layout import strip_display_break_hints
+
+    root = ctk.CTk()
+    root.withdraw()
+    try:
+        host = PrimarySurfaceHost(root, PrimarySurfaceSpec(PopupBounds(20, 20, 400, 336)), None)
+        dialog = BaseDialog(
+            title="英文改善建議", width=400, height=336, master=root, show_on_create=False,
+            primary_surface_host=host, primary_surface_lease=host.acquire(),
+        )
+        try:
+            surface = BaseResultSurface(dialog)
+            bundle = load_config_bundle()
+            text = (
+                "## Full Rewrite\n\nWe **discussed** the budget yesterday.\n\n"
+                "## Key Improvements\n\n"
+                "1. 原句：We discussed about the budget yesterday.\n"
+                "  改句：We discussed the budget yesterday.\n"
+                "  原因：discuss 可以直接接討論的主題。\n\n"
+                "## Useful Patterns\n\n- discuss + 主題"
+            )
+            result = ResultProcessor(bundle.output_profiles).process(text, "english_improvement")
+            surface.set_presentation_document(result.document)
+            widget = surface.content_text._textbox
+            start, end = widget.tag_ranges("strikethrough")
+            assert strip_display_break_hints(widget.get(start, end)) == "about"
+            assert widget.tk.getboolean(widget.tag_cget("strikethrough", "overstrike"))
+            assert not widget.tag_ranges("bold")
+        finally:
+            dialog.close()
+    finally:
+        root.destroy()

@@ -623,6 +623,10 @@ Prompt template 與可調整語意內容目前放在 `config/actions.yaml` 的 A
 - Configuration loading rejects unknown profile IDs. Tests must keep prompt
   injection, result processing, and Action/variant resolution on the same
   catalog entry.
+- Profiles may define a pair of localized comparison prefixes. The services
+  presentation boundary compares the original and revised excerpts before
+  parsing Markdown. It strikes through removed tokens and bolds added tokens
+  in the comparison. The full rewrite is displayed as clean text.
 - Existing Action prompts that duplicate reusable profile wording are migration
   debt, not a second accepted owner. Remove them incrementally only with prompt
   regression coverage; do not silently change prompt behavior during unrelated

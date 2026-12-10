@@ -187,9 +187,11 @@ def test_long_press_uses_variant_prompt() -> None:
     assert resolved.feedback_contract.ai_help_label == "找出最影響英文自然度與清晰度的問題，提供改寫與可重用句型"
 
     profile = bundle.output_profiles.get(resolved.output_profile)
-    assert "use Markdown bold only for the shortest meaningful new or replacement wording" in profile.instruction
+    assert "under Full Rewrite in plain text" in profile.instruction
     assert "numbered item with exactly three lines" in profile.instruction
     assert all(label in profile.instruction for label in ("原句：", "改句：", "原因："))
+    assert profile.comparison_labels is not None
+    assert (profile.comparison_labels.original, profile.comparison_labels.revised) == ("原句：", "改句：")
     assert profile.required_markers == (
         "## Full Rewrite",
         "## Key Improvements",

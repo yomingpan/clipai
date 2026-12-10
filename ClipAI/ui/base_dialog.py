@@ -529,6 +529,7 @@ PRESENTATION_TAG_STYLES: dict[str, dict[str, object]] = {
     "heading_3": {"foreground": POPUP_SOURCE_COLOR, "spacing1": 8, "spacing3": 4},
     "bold": {"foreground": "#FFFFFF"},
     "italic": {"foreground": "#AFC0D2"},
+    "strikethrough": {"overstrike": True},
     "paragraph": {"spacing3": 10},
     "list": {"spacing1": 1, "spacing3": 4},
     "retrieval_spacer": {"spacing1": 0, "spacing3": 0},

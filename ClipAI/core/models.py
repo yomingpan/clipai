@@ -35,7 +35,7 @@ OperationKind = Literal["llm", "tts", "copy", "paste", "archive"]
 FeedbackOutcome = Literal["helpful", "needs_adjustment", "not_applicable"]
 FeedbackOperationState = Literal["idle", "pending", "succeeded", "failed"]
 PresentationBlockKind = Literal["paragraph", "heading", "unordered_item", "ordered_item", "spacer"]
-InlineStyle = Literal["plain", "bold", "italic"]
+InlineStyle = Literal["plain", "bold", "italic", "strikethrough"]
 ShortcutCommandKind = Literal[
     "start_action",
     "open_contextual_question",
@@ -666,11 +666,18 @@ class ActiveWorkflowContext:
 
 
 @dataclass(frozen=True)
+class ComparisonLabels:
+    original: str
+    revised: str
+
+
+@dataclass(frozen=True)
 class OutputProfile:
     id: str
     instruction: str
     required_markers: tuple[str, ...] = ()
     presentation: str = "plain_text"
+    comparison_labels: ComparisonLabels | None = None
 
 
 @dataclass(frozen=True)

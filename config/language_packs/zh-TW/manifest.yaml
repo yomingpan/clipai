@@ -3,7 +3,7 @@ pack_id: zh-TW
 locale: zh-TW
 display_name: 繁體中文
 pack_version: 1.2.7
-feature_contract_hash: sha256:2266002424a9d87ffaa8ac1c00400f309d85a4fefc0b89a77c29c762faa3d910
+feature_contract_hash: sha256:119dc4342e79d215c0ca0e6b85c4c0b999b31f4020e51eb4033f9df2e7205c52
 resources:
   app:
     path: app.yaml
@@ -13,7 +13,7 @@ resources:
     sha256: e62bb234b1f23bd4e56a11385b73883df534d195b1ae172c8f82566296e5d81d
   output_profiles:
     path: output_profiles.yaml
-    sha256: 08a30259b70ba2ad24f3e10e423103a7789ad3f48406143c7d9a44fcc815b490
+    sha256: f7d1bb7f8ad817eac6e514c72c7ecf889069cc00fa4d290d8cb128e98a5b5645
   entry_panel:
     path: entry_panel.yaml
     sha256: 0bd0646a142da3391932a093d2ee7d5fee5132262a1093866b1f4cca436cd27e

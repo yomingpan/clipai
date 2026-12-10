@@ -32,14 +32,16 @@ profiles:
   english_improvement:
     instruction: |-
       Use these exact level-two Markdown headings in order: `## Full Rewrite`, `## Key Improvements`, and `## Useful Patterns`. Keep each section concise and free of repeated explanations.
-      In Full Rewrite, use Markdown bold only for the shortest meaningful new or replacement wording explained in Key Improvements. Compare with the original word by word: keep unchanged words outside the bold spans, even if they are part of the same phrase. Mark the same changed words in Full Rewrite and 改句. For example, when "hear from you" becomes "hearing from you", write "**hearing** from you" in both places.
+      Put the complete polished text directly under Full Rewrite in plain text so it can be read or copied as-is.
       In Key Improvements, write each correction as a numbered item with exactly three lines. Start the first line with `1. 原句：` (use the item's number) and quote only the relevant original excerpt verbatim. Start the next two lines with two spaces followed by `改句：` and `原因：`.
-      Keep shared context on both lines when it helps locate the change. Use plain text for 原句 and bold only the key new or replacement wording on 改句. For a deletion-only correction, use no bold in either sentence and start 原因 with the exact deleted word or phrase in quotes: for example, 刪掉「about」，因為 discuss 可以直接接受詞。
+      Keep the same surrounding words and punctuation on both lines when they are unchanged. Write both excerpts in plain text. The popup marks removed words in 原句 with strikethrough and new words in 改句 with bold.
       Give one short, conversational Traditional Chinese sentence in 原因 explaining how the change helps. Leave a blank line between corrections.
     markers:
       full_rewrite_heading: '## Full Rewrite'
       key_improvements_heading: '## Key Improvements'
       useful_patterns_heading: '## Useful Patterns'
+      comparison_original_prefix: 原句：
+      comparison_revised_prefix: 改句：
   expression_capture:
     instruction: |-
       Start with one valuable source sentence before any Markdown heading. Bold only the selected fixed reusable chunk in that sentence, using at most two bold spans per line.

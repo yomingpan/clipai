@@ -30,6 +30,10 @@ profiles:
     kind: localized
   - marker_id: useful_patterns_heading
     kind: localized
+  - marker_id: comparison_original_prefix
+    kind: localized
+  - marker_id: comparison_revised_prefix
+    kind: localized
 - id: expression_capture
   presentation: markdown_sections
   markers:

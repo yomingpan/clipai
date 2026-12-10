@@ -16,6 +16,7 @@ from ClipAI.core.models import (
     ActionLanguageProvenance,
     ActionVersionContext,
     ActionVariant,
+    ComparisonLabels,
     EntryActionRef,
     ExternalFallback,
     FeedbackReason,
@@ -38,6 +39,7 @@ _SEMVER = re.compile(
 )
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 T = TypeVar("T")
+_COMPARISON_MARKERS = ("comparison_original_prefix", "comparison_revised_prefix")
 
 
 @dataclass(frozen=True)
@@ -518,18 +520,29 @@ def _compile_profile(
         ordered=False,
     )
     required_markers: list[str] = []
+    comparison_prefixes: dict[str, str] = {}
     for marker in skeleton.markers:
         if marker.kind == "control_token":
             required_markers.append(marker.literal)
             continue
         marker_text = localized_markers[marker.marker_id].literal
         _validate_localized_text(marker_text, f"{path}.markers.{marker.marker_id}")
-        required_markers.append(marker_text)
+        if marker.marker_id in _COMPARISON_MARKERS:
+            comparison_prefixes[marker.marker_id] = marker_text
+        else:
+            required_markers.append(marker_text)
+    comparison_labels = None
+    if comparison_prefixes:
+        original, revised = (comparison_prefixes.get(marker_id) for marker_id in _COMPARISON_MARKERS)
+        if not original or not revised or original == revised:
+            _fail("marker_contract_mismatch", f"{path}.markers", "comparison needs distinct original and revised prefixes")
+        comparison_labels = ComparisonLabels(original, revised)
     return OutputProfile(
         id=skeleton.id,
         instruction=localized.instruction,
         required_markers=tuple(required_markers),
         presentation=skeleton.presentation,
+        comparison_labels=comparison_labels,
     )
 
 
