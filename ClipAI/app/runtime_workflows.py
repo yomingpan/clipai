@@ -598,6 +598,11 @@ class WorkflowRuntimeModule:
             result_route=result_route,
             workflow_id=workflow_id,
             parent_step_id=parent_step_id,
+            automatic_speech_generation=(
+                self._speech_coordinator.automatic_speech_generation
+                if result_route == "popup_and_speech" and self._speech_coordinator is not None
+                else None
+            ),
         )
         controller.begin_invocation(invocation, action)
         self._foreground_id = workflow_id

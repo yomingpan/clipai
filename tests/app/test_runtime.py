@@ -14,7 +14,7 @@ from ClipAI.core.commands import ActivateWorkflow, ArchiveResult, CancelSession,
 from ClipAI.core.errors import InputError, PersonalStyleUnavailableError
 from ClipAI.core.models import ActiveWorkflowContext, ActionDefinition, ActionFeedbackContract, ActionInvocation, ControlSurfaceRef, EntryActionRef, EnvironmentSetting, FeedbackReason, GuidancePreferences, InlineOrigin, InputDocument, InputTarget, ModelSelectionState, OutputOperationIntent, PasteOutcome, PasteRequest, PasteTarget, PersonalStyleProfile, ProviderCapabilities, ProviderOption, ProviderSelectionState, ProviderSettingsInput, ProviderSettingsState, ReadinessIssue, ShortcutDefinition, ShortcutObservationSnapshot, ShortcutPressId, UserPreferences, WorkflowStep
 from ClipAI.core.commands import CancelInlineDictation, ToggleInlineDictation, ConfirmInlineDictation, InlineDictationRefineSettled, VoiceFinalizeWatchdogExpired
-from ClipAI.core.commands import SpeakAcceptedResult
+from ClipAI.core.commands import SetAutomaticSpeechPaused, SpeakAcceptedResult
 from ClipAI.services.speech_coordinator import SpeechJob as TextSpeechJob
 from ClipAI.app.runtime import _VOICE_COMMANDS
 
@@ -656,6 +656,9 @@ class GlobalSpeech:
 
 
 class PopupSpeech:
+    automatic_speech_generation = 0
+    automatic_operation_id = None
+
     def __init__(self, outputs: FakeOutputs) -> None:
         self.outputs = outputs
         self.current = None
@@ -677,7 +680,7 @@ class PopupSpeech:
 
         return TextSpeechJob(operation_id, workflow_id, text, run)
 
-    def try_create_text_job(self, *, operation_id, workflow_id, text, output_profile=None, rate_override=None, step_id=None):
+    def try_create_text_job(self, *, operation_id, workflow_id, automatic_speech_generation, text, output_profile=None, rate_override=None, step_id=None):
         if self.current is not None:
             return None
         return self.create_text_job(operation_id=operation_id, workflow_id=workflow_id, text=text)
@@ -2792,6 +2795,82 @@ def test_tray_exit_uses_typed_shutdown_command() -> None:
     assert tray.stopped and listener.stopped and supervisor.closed and view.stopped
 
 
+def test_pause_revokes_pending_results_and_only_cancels_automatic_playback() -> None:
+    from unittest.mock import Mock
+
+    from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
+
+    output = Mock()
+    speech = SpeechCoordinator(
+        clipboard=Mock(), selection_reader=Mock(), speech=output,
+        voice_selector=SpeechVoiceSelector("en-test"),
+    )
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech)
+    projected = []
+    runtime._result_output_module._present_automatic_pause = projected.append
+
+    def send(command):
+        runtime.enqueue(command)
+        runtime.drain_commands()
+
+    def start():
+        send(StartAction("describe", "short"))
+        workflow_id = view.snapshots[-1].session_id
+        controller = workflow(view, workflow_id)
+        supervisor.work[controller.snapshot.active_invocation_id]()
+        invocation = view.execute_action.invocations[-1]
+        assert invocation.result_route == "popup_and_speech"
+        return controller, invocation
+
+    def finish(controller, invocation):
+        controller.complete(
+            invocation, view.execute_action.actions[-1], InputDocument("dog", "selection"),
+            "A dog jumps.", ("speaker",),
+        )
+        if invocation.automatic_speech_generation is not None:
+            send(SpeakAcceptedResult(
+                invocation.workflow_id, invocation.invocation_id, invocation.automatic_speech_generation,
+            ))
+
+    controller, pending = start()
+    assert pending.automatic_speech_generation == 0
+    send(SetAutomaticSpeechPaused(True))
+    send(SetAutomaticSpeechPaused(False))
+    finish(controller, pending)
+    assert speech.current_identity is None
+
+    send(SetAutomaticSpeechPaused(True))
+    controller, muted = start()
+    assert muted.automatic_speech_generation is None
+    send(SetAutomaticSpeechPaused(False))
+    finish(controller, muted)
+    assert not controller.snapshot.speaking
+    assert not view.output_results
+
+    controller, fresh = start()
+    finish(controller, fresh)
+    automatic = speech.operation_for(fresh.workflow_id)
+    assert automatic and controller.snapshot.speaking
+    send(SetAutomaticSpeechPaused(True))
+    assert automatic in supervisor.cancelled
+    assert not controller.snapshot.speaking
+    assert [result.state for result in view.output_results] == ["pending", "cancelled"]
+    supervisor.work[automatic]()
+    output.speak.assert_not_called()
+
+    send(ToggleSpeech(fresh.workflow_id, operation_id="manual"))
+    send(SetAutomaticSpeechPaused(False))
+    send(SetAutomaticSpeechPaused(True))
+    assert speech.operation_for(fresh.workflow_id) == "manual"
+    supervisor.work["manual"]()
+    assert output.speak.call_args.args[0].text == "A dog jumps."
+    assert projected == [True, False, True, False, True, False, True]
+    send(SpeakSelectionOrClipboard())
+    assert speech.current_identity[1] == "global"
+    send(SetAutomaticSpeechPaused(True))
+    assert speech.current_identity[1] == "global"
+
+
 def test_english_description_shortcut_admits_the_configured_audio_route() -> None:
     runtime, view, supervisor, outputs, _listener = make_runtime()
     runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "describe", "short"))
@@ -2826,11 +2905,11 @@ def test_panel_audio_result_speaks_only_its_accepted_step() -> None:
     assert invocation.result_route == "popup_and_speech"
     controller.complete(invocation, view.execute_action.actions[-1], document, "A dog jumps.", ("speaker", "follow_up"))
 
-    runtime.enqueue(SpeakAcceptedResult(workflow_id, "stale-step"))
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, "stale-step", 0))
     runtime.drain_commands()
     assert view.speech_coordinator.current_identity is None
 
-    runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id))
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id, 0))
     runtime.drain_commands()
     original_id = view.speech_coordinator.operation_for(workflow_id)
     assert original_id != invocation_id
@@ -2840,7 +2919,7 @@ def test_panel_audio_result_speaks_only_its_accepted_step() -> None:
     assert not controller.snapshot.speaking
 
     runtime.enqueue(ToggleSpeech(workflow_id, operation_id="newer-speech"))
-    runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id))
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id, 0))
     runtime.drain_commands()
     assert view.speech_coordinator.operation_for(workflow_id) == "newer-speech"
 
@@ -2874,7 +2953,7 @@ def test_english_companion_plays_the_expression_then_the_example_from_the_accept
     controller.complete(invocation, view.execute_action.actions[-1], document, content, ("speaker",))
     assert not output.speak.called
 
-    runtime.enqueue(SpeakAcceptedResult(admission.workflow_id, invocation_id))
+    runtime.enqueue(SpeakAcceptedResult(admission.workflow_id, invocation_id, 0))
     runtime.drain_commands()
     assert controller.snapshot.speaking
     supervisor.work[speech.operation_for(admission.workflow_id)]()
@@ -2903,6 +2982,15 @@ def test_english_companion_plays_the_expression_then_the_example_from_the_accept
         ("We ordered an appetizer.", "+0%"), ("We ordered an appetizer.", "-25%"),
     ]
     assert not controller.snapshot.speaking
+
+    runtime.enqueue(ToggleSpeech(admission.workflow_id, operation_id="last-example", target="example", step_id=invocation_id))
+    runtime.drain_commands()
+    assert speech.operation_for(admission.workflow_id) == "last-example"
+    runtime.enqueue(CloseSession(admission.workflow_id))
+    runtime.drain_commands()
+    assert speech.operation_for(admission.workflow_id) is None
+    assert view.output_results[-1].operation_id == "last-example"
+    assert view.output_results[-1].state == "cancelled"
 
 
 def test_popup_speed_is_scoped_to_the_displayed_card_and_never_changes_global_selection() -> None:
@@ -2949,7 +3037,7 @@ def test_popup_speed_is_scoped_to_the_displayed_card_and_never_changes_global_se
     supervisor.work[next(reversed(supervisor.work))]()
 
     controller._snapshot = controller.snapshot.evolve(displayed_step_index=1, content=second.result_text)
-    runtime.enqueue(SpeakAcceptedResult(workflow_id, "second"))
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, "second", 0))
     runtime.drain_commands()
     supervisor.work[speech.operation_for(workflow_id)]()
 

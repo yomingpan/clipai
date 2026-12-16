@@ -614,6 +614,7 @@ class ActionInvocation:
     result_route: ResultRoute = "popup"
     workflow_id: str | None = None
     parent_step_id: str | None = None
+    automatic_speech_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -672,12 +673,19 @@ class ComparisonLabels:
 
 
 @dataclass(frozen=True)
+class SourceExcerptLabels:
+    prefix: str
+    unmatched: str
+
+
+@dataclass(frozen=True)
 class OutputProfile:
     id: str
     instruction: str
     required_markers: tuple[str, ...] = ()
     presentation: str = "plain_text"
     comparison_labels: ComparisonLabels | None = None
+    source_excerpt: SourceExcerptLabels | None = None
 
 
 @dataclass(frozen=True)
@@ -1080,6 +1088,7 @@ class PresentationBlock:
 class PresentationDocument:
     blocks: tuple[PresentationBlock, ...]
     fallback_text: str
+    rewrite_text: str | None = None
 
 
 @dataclass(frozen=True)

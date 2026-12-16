@@ -13,8 +13,8 @@ import customtkinter as ctk
 from ClipAI.ui import voice_visuals as visuals
 from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
 
-from ClipAI.core.models import ActionFeedbackContract, FeedbackOperationState, FeedbackOutcome, PasteTarget, PopupBounds, PresentationDocument, SpeechSpeed
-from ClipAI.core.popup_presentation import PopupPresentationModel
+from ClipAI.core.models import ActionFeedbackContract, FeedbackOperationState, FeedbackOutcome, PasteTarget, PopupBounds, PresentationDocument, SpeechSpeed, SpeechTarget
+from ClipAI.core.popup_presentation import POPUP_SPEED_PRESETS, PopupAudioModel, PopupPresentationModel
 
 from ClipAI.ui.dialog_lifecycle import DialogLifecycle
 from ClipAI.ui.keyboard_confirm_gate import KeyboardConfirmGate
@@ -1233,6 +1233,9 @@ class StandardResultActions:
                 None,
                 width=24,
                 tooltip=spec.tooltip,
+                button_type=(lambda master, **options: _CopyButton(
+                    master, surface=surface.root, lifecycle=surface.dialog.lifecycle, **options,
+                )) if spec.slot_id == "copy" else None,
                 overflow=spec.slot_id in {"paste", "archive", "regenerate", "refine"},
                 state="disabled",
             )
@@ -1346,15 +1349,17 @@ class _PopupActionButton(ctk.CTkButton):
         return "break"
 
 
-class _SpeechSpeedButton(_PopupActionButton):
-    """Cycle on a click, or preview a preset by holding and dragging."""
+class _HoldChoiceButton(_PopupActionButton):
+    """One press lifecycle for toolbar actions that offer a hold-and-slide choice."""
+
+    labels: tuple[str, ...]
+    cell_width = 39
+    hint: str
 
     def __init__(self, master, *, surface, lifecycle, **kwargs) -> None:
         super().__init__(master, **kwargs)
         self._surface = surface
         self._lifecycle = lifecycle
-        self._selected: SpeechSpeed | None = None
-        self._set_speed: Callable[[SpeechSpeed], None] | None = None
         self._press_x: int | None = None
         self._drag_started = False
         self._hold_job: str | None = None
@@ -1363,7 +1368,7 @@ class _SpeechSpeedButton(_PopupActionButton):
         self._track: list[ctk.CTkFrame] = []
         self._preview = 0
         self.tooltip = _Tooltip(
-            self, "按一下切換朗讀速度", lifecycle, can_show=lambda: not self.gesture_active,
+            self, self.hint, lifecycle, can_show=lambda: not self.gesture_active,
         )
         self.bind("<B1-Motion>", self._drag, add="+")
         self.bind("<ButtonRelease-1>", self._release, add="+")
@@ -1371,22 +1376,23 @@ class _SpeechSpeedButton(_PopupActionButton):
         tk.Misc.bind(self, "<FocusOut>", lambda _event: self.cancel_gesture(), add="+")
         tk.Misc.bind(self, "<Destroy>", lambda _event: self.cancel_gesture(), add="+")
 
-    def set_preset(self, selected: SpeechSpeed | None, callback: Callable[[SpeechSpeed], None]) -> None:
-        if selected != self._selected:
-            self.cancel_gesture()
-        self._selected = selected
-        self._set_speed = callback
-
     @property
     def gesture_active(self) -> bool:
         return self._press_x is not None
 
+    def _choices_available(self) -> bool:
+        return True
+
     def _clicked(self, event=None) -> None:
+        if not self._choices_available():
+            super()._clicked(event)
+            return
         if event is None or self.cget("state") != "normal" or self._press_x is not None:
             return
         self._press_x = event.x_root
         self.tooltip._hide()
-        self.focus_set()
+        # CTkButton.focus_set targets its label, bypassing the frame key bindings.
+        tk.Misc.focus_set(self)
         self._hold_job = self._lifecycle.schedule(350, self._show_slider)
 
     def _show_slider(self) -> None:
@@ -1396,8 +1402,8 @@ class _SpeechSpeedButton(_PopupActionButton):
         slider = ctk.CTkFrame(self._surface, width=1, height=1, fg_color=SURFACE_BG,
                               border_width=1, border_color=POPUP_ACTION_HOVER_COLOR, corner_radius=6)
         self._slider = slider
-        for index, label in enumerate(POPUP_SPEED_LABELS.values()):
-            stop = ctk.CTkLabel(slider, text=label, width=39, height=22, corner_radius=4,
+        for index, label in enumerate(self.labels):
+            stop = ctk.CTkLabel(slider, text=label, width=self.cell_width, height=22, corner_radius=4,
                                 font=ctk.CTkFont(family=TC_FONT_FAMILY, size=11))
             stop.grid(row=0, column=index, padx=2, pady=(3, 1))
             track = ctk.CTkFrame(slider, width=1, height=2, corner_radius=0)
@@ -1408,15 +1414,21 @@ class _SpeechSpeedButton(_PopupActionButton):
         slider.update_idletasks()
         if self._slider is not slider:
             return
-        cell_x, _, cell_width, _ = slider.grid_bbox(self._start_index(), 0)
-        x = self._press_x - self._surface.winfo_rootx() - (cell_x + cell_width // 2)
+        x = self._press_x - self._surface.winfo_rootx() - self._slider_anchor_x(slider)
         y = self.winfo_rooty() - self._surface.winfo_rooty() + self.winfo_height() + 3
         max_x = self._surface.winfo_width() - slider.winfo_reqwidth()
         tk.Place.place_configure(slider, x=max(0, min(x, max_x)), y=y)
         slider.lift()
 
+    def _slider_anchor_x(self, slider) -> int:
+        cell_x, _, width, _ = slider.grid_bbox(self._start_index(), 0)
+        return cell_x + width // 2
+
     def _start_index(self) -> int:
-        return tuple(POPUP_SPEED_LABELS).index(self._selected) if self._selected is not None else 0
+        return 0
+
+    def _commit(self, index: int) -> None:
+        raise NotImplementedError
 
     def _highlight(self, index: int) -> None:
         self._preview = index
@@ -1445,13 +1457,13 @@ class _SpeechSpeedButton(_PopupActionButton):
             return
         was_held = self._slider is not None
         self._drag(event)
-        preset = tuple(POPUP_SPEED_LABELS)[self._preview]
+        index, moved = self._preview, self._drag_started
         self.cancel_gesture()
         if self.cget("state") != "normal":
             return
         if was_held:
-            if preset != self._selected and self._set_speed is not None:
-                self._set_speed(preset)
+            if moved and index >= 0:
+                self._commit(index)
         elif self.winfo_rootx() <= event.x_root < self.winfo_rootx() + self.winfo_width():
             if self.winfo_rooty() <= event.y_root < self.winfo_rooty() + self.winfo_height():
                 self.invoke()
@@ -1473,6 +1485,105 @@ class _SpeechSpeedButton(_PopupActionButton):
             self._slider = None
         self._stops.clear()
         self._track.clear()
+
+
+class _SpeechSpeedButton(_HoldChoiceButton):
+    labels = tuple(POPUP_SPEED_LABELS[preset] for preset in POPUP_SPEED_PRESETS)
+    hint = "按一下切換朗讀速度"
+
+    def __init__(self, master, **kwargs) -> None:
+        super().__init__(master, **kwargs)
+        self._selected: SpeechSpeed | None = None
+        self._set_speed: Callable[[SpeechSpeed], None] | None = None
+
+    def set_preset(self, selected: SpeechSpeed | None, callback: Callable[[SpeechSpeed], None]) -> None:
+        if selected != self._selected:
+            self.cancel_gesture()
+        self._selected = selected
+        self._set_speed = callback
+
+    def _start_index(self) -> int:
+        return POPUP_SPEED_PRESETS.index(self._selected) if self._selected is not None else 0
+
+    def _commit(self, index: int) -> None:
+        preset = POPUP_SPEED_PRESETS[index]
+        if preset != self._selected and self._set_speed is not None:
+            self._set_speed(preset)
+
+
+class _CopyButton(_HoldChoiceButton):
+    labels = ("複製全部", "只複製成稿")
+    cell_width = 80
+    hint = "Copy result (Ctrl+C)"
+    choice_hint = "短按複製選取文字或全部 (Ctrl+C)\n按住左右滑選全部或成稿，放開複製\n鍵盤 ↓ 展開，← → 選擇，Enter 確認，Esc 取消"
+
+    def __init__(self, master, **kwargs) -> None:
+        super().__init__(master, **kwargs)
+        self.step_id: str | None = None
+        self.on_choice: Callable[[str, bool], None] | None = None
+        self._keyboard = False
+        for key in ("<Down>", "<Left>", "<Right>"):
+            tk.Misc.bind(self, key, self._choose_key, add="+")
+        tk.Misc.bind(self, "<Unmap>", lambda _event: self.cancel_gesture(), add="+")
+        for chord in ("<Control-c>", "<Control-C>"):
+            tk.Misc.bind(self, chord, self._cancel_before_copy, add="+")
+
+    def _cancel_before_copy(self, _event) -> None:
+        # Let the normal window shortcut run, but never commit again on release.
+        self.cancel_gesture()
+
+    def set_step(self, step_id: str | None) -> None:
+        if self.step_id != step_id:
+            self.cancel_gesture()
+            self.step_id = step_id
+            self.tooltip.set_text(self.choice_hint if step_id else self.hint)
+
+    def configure(self, **kwargs):
+        if kwargs.get("state") == "disabled" and self.gesture_active:
+            self.cancel_gesture()
+        return super().configure(**kwargs)
+
+    def _choices_available(self) -> bool:
+        return self.step_id is not None
+
+    def _slider_anchor_x(self, slider) -> int:
+        return slider.winfo_reqwidth() // 2
+
+    def _start_index(self) -> int:
+        return 0 if self._keyboard else -1
+
+    def _commit(self, index: int) -> None:
+        if self.step_id is not None and self.on_choice is not None:
+            self.on_choice(self.step_id, index == 1)
+
+    def _choose_key(self, event) -> str | None:
+        if self.step_id is None or self.cget("state") != "normal":
+            return None
+        if not self.gesture_active:
+            self._keyboard = True
+            self._press_x = self.winfo_rootx() + self.winfo_width() // 2
+            self.tooltip._hide()
+            self._show_slider()
+        if self._keyboard and event.keysym in ("Left", "Right"):
+            self._highlight(int(event.keysym == "Right"))
+        return "break"
+
+    def _invoke_from_keyboard(self, event) -> str:
+        if not self.gesture_active:
+            return super()._invoke_from_keyboard(event)
+        if self._keyboard:
+            index = self._preview
+            self.cancel_gesture()
+            self._commit(index)
+        return "break"
+
+    def _release(self, event) -> None:
+        if not self._keyboard:
+            super()._release(event)
+
+    def cancel_gesture(self) -> None:
+        self._keyboard = False
+        super().cancel_gesture()
 
 
 class BaseResultSurface:
@@ -1602,13 +1713,54 @@ class BaseResultSurface:
             self.clipboard_choice_button.configure(state="disabled", text="正在接續…")
             self._clipboard_choice(model.input_recovery_id)
 
-    def render_audio_controls(self, available, learning, segments, state, play, speed) -> None:
-        if not available:
+    def _dismiss_practice(self) -> None:
+        if self._practice_frame is not None:
+            self._practice_frame.destroy()
+            self._practice_frame = None
+
+    def _open_practice(self, sentence: str) -> None:
+        if self._practice_frame is not None:
+            return
+        frame = self._practice_frame = ctk.CTkFrame(self.content_text, fg_color=SURFACE_BG)
+        frame.place(x=0, y=0, relwidth=1, relheight=1)
+        frame.lift()
+
+        def back() -> None:
+            self._dismiss_practice()
+            if self._practice_button is not None and self._practice_button.winfo_exists():
+                self._practice_button.focus_set()
+
+        check = _PopupActionButton(frame, text="回詞卡核對", height=26, command=back)
+        check.pack(side="bottom", pady=4)
+        ctk.CTkLabel(frame, text="回想空格中的詞，再換個情境說一次。", text_color=POPUP_SOURCE_COLOR).pack()
+        prompt = ctk.CTkTextbox(frame, wrap="word", fg_color=SURFACE_BG, text_color=CONTENT_COLOR,
+                                font=(TC_FONT_FAMILY, POPUP_FONT_SIZES["content"]))
+        prompt.insert("1.0", sentence)
+        prompt.configure(state="disabled")
+        prompt.pack(fill="both", expand=True)
+        check.focus_set()
+
+    def render_audio_controls(
+        self,
+        audio: PopupAudioModel | None,
+        play: Callable[[SpeechTarget], None],
+        speed: Callable[[SpeechSpeed], None],
+    ) -> None:
+        speaking = self._last_model is not None and self._last_model.speaking
+        sentence = audio.practice_sentence if audio is not None else None
+        practice = self._practice_button
+        if practice is None or not practice.winfo_exists() or not sentence or speaking:
+            self._dismiss_practice()
+        if practice is not None and practice.winfo_exists() and not sentence:
+            practice.destroy()
+            self._practice_button = None
+        if audio is None:
             self.audio_speed_button.cancel_gesture()
             self.audio_speed_button.pack_forget()
             for button in self.audio_targets.values():
                 button.pack_forget()
             return
+        learning, segments = audio.learning, audio.segments
         if getattr(self, "_last_model", None) is not None and not self._last_model.speaking:
             self.set_action_tooltip("speaker", "朗讀選取文字或重聽單字與例句 (Ctrl+Q)" if learning else "朗讀選取文字或全文 (Ctrl+Q)")
         textbox = self.content_text._textbox
@@ -1647,23 +1799,32 @@ class BaseResultSurface:
                 self.inline_audio[target] = inline
             inline.configure(command=lambda value=target: play(value))
             inline_targets.add(target)
-        selected = (state.learning_speed if learning else None) or state.selected_speed
-        pending = state.pending_learning_speed if learning else state.pending_speed
-
-        presets = tuple(POPUP_SPEED_LABELS)
-        next_speed = presets[0]
-        if selected is not None:
-            next_speed = presets[(presets.index(selected) + 1) % len(presets)]
-        shown_speed = pending or selected
-        self.audio_speed_button.set_preset(selected, speed)
+            if target == "example" and sentence:
+                if self._practice_button is None or not self._practice_button.winfo_exists():
+                    self._practice_button = _PopupActionButton(
+                        textbox, text="練一句", width=50, height=20, corner_radius=5,
+                        fg_color=POPUP_ACTION_HOVER_COLOR, hover_color=ACTION_HOVER_COLOR,
+                        text_color=CONTENT_COLOR, font=(TC_FONT_FAMILY, POPUP_FONT_SIZES["interface"]),
+                    )
+                    textbox.configure(state="normal")
+                    textbox.window_create(f"{match} lineend", window=self._practice_button, padx=2, align="center")
+                    textbox.configure(state="disabled")
+                self._practice_button.configure(
+                    command=lambda value=sentence: self._open_practice(value),
+                    text="朗讀中" if speaking else "練一句",
+                    state="disabled" if speaking else "normal",
+                )
+        shown_speed = audio.shown_speed
+        next_speed = audio.next_speed
+        self.audio_speed_button.set_preset(audio.selected_speed, speed)
         self.audio_speed_button.configure(
             text=POPUP_SPEED_LABELS[shown_speed] if shown_speed is not None else "語速",
             command=lambda: speed(next_speed),
-            state="disabled" if state.update_pending else "normal",
+            state="disabled" if audio.saving else "normal",
         )
         self.set_action_tooltip(
             "audio_speed",
-            "正在儲存語速" if state.update_pending else f"按一下切換至 {POPUP_SPEED_LABELS[next_speed]}，按住可拖曳調速",
+            "正在儲存語速" if audio.saving else f"按一下切換至 {POPUP_SPEED_LABELS[next_speed]}，按住可拖曳調速",
         )
         self.audio_speed_button.pack(
             side="left", after=self._action_buttons["speaker"], padx=(0, 5),
@@ -1701,6 +1862,8 @@ class BaseResultSurface:
             self._configure_action_contract(model.contract, model.input_source)
         if previous is None or previous.enabled_actions != model.enabled_actions:
             self._set_available_actions(model.enabled_actions)
+        if (previous.rewrite_copy_step if previous else None) != model.rewrite_copy_step:
+            self._action_buttons["copy"].set_step(model.rewrite_copy_step)
         if previous is None or previous.speaking != model.speaking:
             self._set_speaker_active(model.speaking)
         if previous is None or previous.feedback != model.feedback:
@@ -1897,6 +2060,8 @@ class BaseResultSurface:
     def _build_footer(self) -> None:
         self.footer = ctk.CTkFrame(self.root, fg_color=SURFACE_BG)
         self.inline_audio = {}
+        self._practice_button: _PopupActionButton | None = None
+        self._practice_frame: ctk.CTkFrame | None = None
         self.audio_speed_button = self.add_action_slot(
             "audio_speed", "1×", None, width=36,
             icon=False,
@@ -2457,7 +2622,10 @@ class BaseResultSurface:
         )
         button.pack(side=side, padx=padx)
         if tooltip:
-            self._action_tooltips[slot_id] = _Tooltip(button, tooltip, self.dialog.lifecycle)
+            self._action_tooltips[slot_id] = (
+                button.tooltip if isinstance(button, _CopyButton)
+                else _Tooltip(button, tooltip, self.dialog.lifecycle)
+            )
         self._action_buttons[slot_id] = button
         return button
 
@@ -2478,6 +2646,9 @@ class BaseResultSurface:
     def set_action_tooltip(self, slot_id: str, text: str) -> None:
         tooltip = self._action_tooltips.get(slot_id)
         if tooltip is not None:
+            if (slot_id == "copy" and text == _CopyButton.hint
+                    and self._action_buttons[slot_id].step_id is not None):
+                text = _CopyButton.choice_hint
             tooltip.set_text(text)
 
     def set_loading(self, text: str = "Loading result...") -> None:
@@ -2685,6 +2856,9 @@ class BaseResultSurface:
         except (tk.TclError, AttributeError):
             return None
         return selected if selected.strip() else None
+
+    def bind_copy_choices(self, callback: Callable[[str, bool], None]) -> None:
+        self._action_buttons["copy"].on_choice = callback
 
     def bind_content_context_copy(self, callback: Callable[[], None]) -> None:
         self._content_context_copy = callback

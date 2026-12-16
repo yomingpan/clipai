@@ -143,7 +143,9 @@ class ActionExecutor:
                 return
             processed = await self._run_blocking(
                 f"result:{invocation.invocation_id}",
-                lambda: self._result_processor.process(result.text, action.output_profile),
+                lambda: self._result_processor.process(
+                    result.text, action.output_profile, source_text=document.text if document.image is None else "",
+                ),
             )
             show_guidance_hint = self._consume_guidance_hint(action, invocation)
 
@@ -162,9 +164,12 @@ class ActionExecutor:
                 if (
                     completed is not None
                     and invocation.result_route == "popup_and_speech"
+                    and invocation.automatic_speech_generation is not None
                     and self._result_speech_sink is not None
                 ):
-                    self._result_speech_sink(SpeakAcceptedResult(completed.session_id, invocation.invocation_id))
+                    self._result_speech_sink(SpeakAcceptedResult(
+                        completed.session_id, invocation.invocation_id, invocation.automatic_speech_generation,
+                    ))
 
             await self._result_router.route(
                 invocation.result_route,
@@ -233,7 +238,9 @@ class ActionExecutor:
                 return
             processed = await self._run_blocking(
                 f"result:{invocation.invocation_id}",
-                lambda: self._result_processor.process(result.text, action.output_profile),
+                lambda: self._result_processor.process(
+                    result.text, action.output_profile, source_text=continuation.action_source_text,
+                ),
             )
             show_guidance_hint = self._consume_guidance_hint(action, invocation)
             await self._result_router.route(

@@ -79,7 +79,7 @@ candidates:
   - action_id: reflective_question
     press_type: short
     label: 考える価値のある問いを一つ
-    description: 理解を最も前に進める次の問いを見つけます。
+    description: メモから判断を左右する問いを一つ見つけます。続けて自分の答えを入力できます。
   - action_id: mece_decomposition
     press_type: short
     label: MECEで分解

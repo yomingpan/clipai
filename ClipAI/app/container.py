@@ -31,7 +31,7 @@ from ClipAI.app.managed_update_composition import ManagedUpdateRuntimeConfigurat
 from ClipAI.app.owned_processes import AppOwnedProcessRegistry
 from ClipAI.app.runtime_workflows import WorkflowRuntimeModule
 from ClipAI.app.speech_execution import SupervisedSpeechResultSink
-from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
+from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetAutomaticSpeechPaused, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
 from ClipAI.core.commands import InlineDictationRefineSettled
 from ClipAI.core.commands import SetInlineInputMode
 from ClipAI.core.models import ModelSelectionState, ProviderSelectionState
@@ -167,6 +167,9 @@ def build_runtime(
         on_set_first_use_hints=lambda enabled: runtime_holder[0].enqueue(SetFirstUseHintsEnabled(enabled, uuid.uuid4().hex)),
         on_reset_first_use_hints=lambda: runtime_holder[0].enqueue(ResetFirstUseHints(uuid.uuid4().hex)),
         speech_speed=user_preferences.speech_speed_state,
+        on_set_automatic_pause=(
+            (lambda paused: enqueue(SetAutomaticSpeechPaused(paused))) if speech_available else None
+        ),
         on_set_speech_speed=lambda speed: runtime_holder[0].enqueue(SetSpeechSpeed(speed, uuid.uuid4().hex)),
         voice=voice_controller.projection,
         on_enable_voice=lambda: runtime_holder[0].enqueue(OpenVoiceSetup()),
@@ -344,6 +347,7 @@ def build_runtime(
         operation_tracker=operation_tracker,
         diagnostics_exporter=diagnostics_exporter,
         notifier=tray,
+        present_automatic_pause=tray.set_automatic_pause,
         speech_coordinator=speech_coordinator,
         paste_targets=paste_targets,
         user_control=user_control,

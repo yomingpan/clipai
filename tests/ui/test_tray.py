@@ -446,6 +446,33 @@ def test_guidance_menu_reflects_only_authoritative_saved_projection() -> None:
     assert toggle.enabled(None) is True
 
 
+def test_pause_automatic_speech_waits_for_runtime_confirmation(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "pystray", Pystray)
+    requests = []
+    tray = TrayController(lambda: None, on_set_automatic_pause=requests.append)
+    tray.start()
+    try:
+        item = next(
+            item for item in tray._icon.menu.items
+            if item is not Menu.SEPARATOR and item.text == "Pause Automatic Read-Aloud"
+        )
+        assert not item.checked(None)
+        item.action(None, None)
+        item.action(None, None)
+        assert requests == [True]
+        assert not item.checked(None) and not item.enabled(None)
+        tray.set_automatic_pause(True)
+        assert item.checked(None) and item.enabled(None)
+        item.action(None, None)
+        assert requests == [True, False]
+        assert item.checked(None)
+        tray.set_automatic_pause(False)
+        assert not item.checked(None) and item.enabled(None)
+        assert tray._icon.menu_updates >= 2
+    finally:
+        tray.stop()
+
+
 def test_speech_speed_menu_lists_four_presets_and_emits_without_optimistic_selection() -> None:
     events = []
     tray = TrayController(

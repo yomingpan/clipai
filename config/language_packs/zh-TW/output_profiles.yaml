@@ -2,6 +2,11 @@ schema_version: 1
 profiles:
   plain_text:
     instruction: ''
+  source_reading:
+    instruction: 最後另起一行寫「原文定位：」，後接一處最能支持核心觀點的連續原文（同一行、最多 160 個字元）。保留原語言與標點，不加引號、編號、翻譯或刪節。只有圖片或找不到時省略這行。
+    markers:
+      source_excerpt_prefix: 原文定位：
+      source_unmatched: 找不到逐字相符的原文，請回看來源。
   command_readable:
     instruction: |-
       說明文字中的指令、子命令與正在解釋的關鍵參數使用 Markdown 粗體，例如「先以 **git status** 確認變更，再以 **git commit** 提交暫存區內容」，不要用單反引號包住行內指令。只強調需要辨認的片段，不將整句或整段加粗。

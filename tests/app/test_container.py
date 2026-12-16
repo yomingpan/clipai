@@ -22,6 +22,26 @@ def stub_desktop_view(monkeypatch) -> None:
     monkeypatch.setattr(container, "ResultDialogPresenter", lambda **_kwargs: object())
 
 
+@pytest.mark.parametrize("enabled,voice,available", [
+    (False, "en-test", False), (True, "", False), (True, "en-test", True),
+])
+def test_tray_only_offers_automatic_pause_when_speech_is_configured(
+    tmp_path, monkeypatch, enabled, voice, available,
+) -> None:
+    class TrayReached(Exception):
+        pass
+
+    def capture_tray(*_args, on_set_automatic_pause, **_kwargs):
+        assert callable(on_set_automatic_pause) is available
+        raise TrayReached
+
+    monkeypatch.setattr(container, "TrayController", capture_tray)
+    bundle = load_config_bundle()
+    paths = build_application_paths(Path.cwd(), {"LOCALAPPDATA": str(tmp_path)})
+    with pytest.raises(TrayReached):
+        container.build_runtime(replace(bundle, tts=replace(bundle.tts, enabled=enabled, voice=voice)), paths=paths)
+
+
 def test_runtime_composition_injects_voice_profile_from_application_paths(
     tmp_path: Path,
     monkeypatch,

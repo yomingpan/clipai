@@ -7,7 +7,7 @@ import logging
 import uuid
 
 from ClipAI.app.task_supervisor import TaskSupervisor
-from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
+from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SetAutomaticSpeechPaused, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
 from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure, SpeechUnavailableError
 from ClipAI.core.models import SpeechTarget, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
 from ClipAI.core.ports import DiagnosticsExporter, OperationTracker, OutputOperationPresenter, UserNotifier
@@ -25,7 +25,7 @@ from ClipAI.support.diagnostics import IncidentReporter
 
 logger = logging.getLogger("clipai.runtime.outputs")
 
-ResultOutputRuntimeCommand: TypeAlias = CopyResult | PasteResult | PasteOperationCompleted | InlineDictationCopyCompleted | ArchiveResult | ToggleSpeech | SetPopupSpeechSpeed | SpeakAcceptedResult | SpeakSelectionOrClipboard | ExportDiagnostics
+ResultOutputRuntimeCommand: TypeAlias = CopyResult | PasteResult | PasteOperationCompleted | InlineDictationCopyCompleted | ArchiveResult | ToggleSpeech | SetPopupSpeechSpeed | SetAutomaticSpeechPaused | SpeakAcceptedResult | SpeakSelectionOrClipboard | ExportDiagnostics
 
 
 class ResultOutputRuntimeModule:
@@ -44,6 +44,7 @@ class ResultOutputRuntimeModule:
         diagnostics_exporter: DiagnosticsExporter | None = None,
         notifier: UserNotifier | None = None,
         speech_coordinator: SpeechCoordinator | None = None,
+        present_automatic_pause: Callable[[bool], None] = lambda _paused: None,
         paste_targets: PasteTargetCoordinator | None = None,
         user_control: UserControlCoordinator | None = None,
         inline_copy_completion_sink: Callable[[InlineDictationCopyCompleted], None] = lambda _command: None,
@@ -58,6 +59,7 @@ class ResultOutputRuntimeModule:
         self._diagnostics_exporter = diagnostics_exporter
         self._notifier = notifier
         self._speech_coordinator = speech_coordinator
+        self._present_automatic_pause = present_automatic_pause
         self._paste_targets = paste_targets or PasteTargetCoordinator()
         self._operations = OutputOperationCoordinator(output_operation_presenter, operation_tracker)
         self._user_control = user_control
@@ -93,6 +95,12 @@ class ResultOutputRuntimeModule:
             controller = self._workflow_controller(command.workflow_id)
             if controller is not None and controller.set_popup_speech_speed(command.step_id, command.speed):
                 self.retime_popup(command.workflow_id, command.step_id, SPEECH_SPEED_RATES[command.speed])
+        elif isinstance(command, SetAutomaticSpeechPaused):
+            if self._speech_coordinator is not None:
+                operation_id = self._speech_coordinator.set_automatic_speech_paused(command.paused)
+                self._present_automatic_pause(self._speech_coordinator.automatic_speech_generation is None)
+                if operation_id is not None:
+                    self._cancel_current_speech_projection(expected_id=operation_id)
         elif isinstance(command, SpeakAcceptedResult):
             self._speak_accepted_result(command)
         elif isinstance(command, SpeakSelectionOrClipboard):
@@ -469,6 +477,7 @@ class ResultOutputRuntimeModule:
         if position is None:
             return
         operation_id, remaining = position
+        automatic = self._speech_coordinator.automatic_operation_id == operation_id
         if not self._cancel_current_speech_projection(expected_id=operation_id):
             return
         job = self._speech_coordinator.create_text_job(
@@ -476,6 +485,7 @@ class ResultOutputRuntimeModule:
             workflow_id=workflow_id,
             text=snapshot.content,
             remaining=remaining,
+            automatic=automatic,
             rate_override=rate,
             step_id=step_id,
         )
@@ -496,6 +506,7 @@ class ResultOutputRuntimeModule:
             return
         step = snapshot.steps[index]
         job = self._speech_coordinator.try_create_text_job(
+            automatic_speech_generation=command.automatic_speech_generation,
             operation_id=uuid.uuid4().hex,
             workflow_id=command.workflow_id,
             text=step.result_text,

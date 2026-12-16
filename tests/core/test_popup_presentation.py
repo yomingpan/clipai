@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, fields
+from dataclasses import FrozenInstanceError, fields, replace
 
 import pytest
 
-from ClipAI.core.models import ActionFeedbackContract, FeedbackReason, WorkflowStep
+from ClipAI.core.commands import SetPopupSpeechSpeed, SetSpeechSpeed
+from ClipAI.core.models import ActionFeedbackContract, FeedbackReason, SpeechSpeedState, WorkflowStep
 from ClipAI.core.popup_presentation import PopupPresentationModel, project_popup_presentation
 from ClipAI.core.state import SessionSnapshot, SessionStatus
 
@@ -19,6 +20,69 @@ def _contract() -> ActionFeedbackContract:
 
 def _step(step_id: str = "step-1") -> WorkflowStep:
     return WorkflowStep(step_id, "action", "Action", "input", "result", "plain_text")
+
+
+@pytest.mark.parametrize(("target", "example", "masked"), [
+    ("appetizer", "An appetizer, please.", "An ____, please."),
+    ("take off", "Take off your shoes.", "____ your shoes."),
+    ("it", "It is worth it.", "____ is worth ____."),
+    ("C++", "I write C++.", "I write ____."),
+    ("art", "A party!", None),
+    ("go", "She went home.", None),
+    ("hello", "Hello!", None),
+])
+def test_practice_masks_only_recoverable_expressions(target, example, masked):
+    content = f"{target}\n詞義\n{example}"
+    card = SessionSnapshot(
+        "w", 1, SessionStatus.COMPLETED, "action", "Action", "model",
+        available_actions=("speaker",), content=content, displayed_step_index=0,
+        steps=(replace(_step(), output_profile="english_learning_compact"),),
+    )
+    audio = project_popup_presentation(card, speech_speed=SpeechSpeedState("normal")).audio
+    assert audio.practice_sentence == masked
+    assert card.content == content
+    assert replace(audio, learning=False).practice_sentence is None
+    assert replace(audio, segments=()).practice_sentence is None
+
+
+def test_popup_speed_projects_each_workflow_step_independently() -> None:
+    snapshot = SessionSnapshot(
+        "workflow", 1, SessionStatus.COMPLETED, "action", "Action", "model",
+        available_actions=("speaker",),
+        steps=(replace(_step(), popup_speech_speed="super_fast"), _step("step-2")),
+        displayed_step_index=1,
+    )
+    state = SpeechSpeedState(None, pending_learning_speed="fast", update_pending=True)
+    audio = project_popup_presentation(snapshot, speech_speed=state).audio
+    assert audio is not None
+    assert (audio.selected_speed, audio.shown_speed, audio.next_speed, audio.saving) == (None, None, "slow", False)
+    assert audio.speed_command(
+        audio.next_speed, workflow_id="workflow", speaking=True, operation_id="operation",
+    ) == SetPopupSpeechSpeed("workflow", "step-2", "slow")
+
+    previous = replace(snapshot, displayed_step_index=0)
+    audio = project_popup_presentation(previous, speech_speed=state).audio
+    assert audio is not None
+    assert (audio.selected_speed, audio.shown_speed, audio.next_speed, audio.saving) == (
+        "super_fast", "super_fast", "slow", False,
+    )
+
+
+def test_learning_popup_speed_distinguishes_inherited_and_pending_presets() -> None:
+    snapshot = SessionSnapshot(
+        "workflow", 1, SessionStatus.COMPLETED, "action", "Action", "model",
+        available_actions=("speaker",),
+        steps=(replace(_step(), output_profile="english_learning_compact"),),
+        displayed_step_index=0,
+    )
+    state = SpeechSpeedState("normal", pending_learning_speed="fast", update_pending=True)
+    audio = project_popup_presentation(snapshot, speech_speed=state).audio
+    assert audio is not None
+    assert (audio.selected_speed, audio.shown_speed, audio.next_speed, audio.saving) == ("normal", "fast", "fast", True)
+    for speaking, target in ((True, "workflow"), (False, "")):
+        assert audio.speed_command(
+            "slow", workflow_id="workflow", speaking=speaking, operation_id="operation",
+        ) == SetSpeechSpeed("slow", "operation", True, target, "step-1")
 
 
 def test_popup_presentation_model_is_frozen_and_excludes_content_and_flash() -> None:

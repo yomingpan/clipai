@@ -105,6 +105,7 @@ class TrayController:
         on_reset_first_use_hints: Callable[[], None] | None = None,
         speech_speed: SpeechSpeedState | None = None,
         on_set_speech_speed: Callable[[SpeechSpeed], None] | None = None,
+        on_set_automatic_pause: Callable[[bool], None] | None = None,
         voice: VoiceProjection | None = None,
         on_enable_voice: Callable[[], None] | None = None,
         on_disable_voice: Callable[[], None] | None = None,
@@ -135,6 +136,9 @@ class TrayController:
         self._on_reset_first_use_hints = on_reset_first_use_hints
         self._speech_speed = speech_speed
         self._on_set_speech_speed = on_set_speech_speed
+        self._on_set_automatic_pause = on_set_automatic_pause
+        self._automatic_paused = False
+        self._automatic_pause_pending = False
         self._voice = voice
         self._on_enable_voice = on_enable_voice
         self._on_disable_voice = on_disable_voice
@@ -170,7 +174,14 @@ class TrayController:
         speech_speed_menu = self._build_speech_speed_menu(pystray)
         if speech_speed_menu is not None:
             menu_items.append(speech_speed_menu)
-        if voice_menu is not None or inline_menu is not None or speech_speed_menu is not None:
+        if self._on_set_automatic_pause is not None:
+            menu_items.append(pystray.MenuItem(
+                "Pause Automatic Read-Aloud",
+                lambda _icon, _item: self._request_automatic_pause(),
+                checked=lambda _item: self._automatic_paused,
+                enabled=lambda _item: not self._automatic_pause_pending,
+            ))
+        if any(menu is not None for menu in (voice_menu, inline_menu, speech_speed_menu, self._on_set_automatic_pause)):
             menu_items.append(pystray.Menu.SEPARATOR)
         if self._on_open_provider_settings is not None:
             menu_items.append(pystray.MenuItem("Settings & Models…", lambda _icon, _item: self._on_open_provider_settings()))
@@ -527,6 +538,17 @@ class TrayController:
 
     def set_guidance_preferences(self, preferences: GuidancePreferences) -> None:
         self._guidance_preferences = preferences
+        self._refresh_menu()
+
+    def _request_automatic_pause(self) -> None:
+        if self._automatic_pause_pending or self._on_set_automatic_pause is None:
+            return
+        self._automatic_pause_pending = True
+        self._on_set_automatic_pause(not self._automatic_paused)
+
+    def set_automatic_pause(self, paused: bool) -> None:
+        self._automatic_paused = paused
+        self._automatic_pause_pending = False
         self._refresh_menu()
 
     def set_speech_speed(self, state: SpeechSpeedState) -> None:

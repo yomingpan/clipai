@@ -79,7 +79,7 @@ candidates:
   - action_id: reflective_question
     press_type: short
     label: 找個值得問的問題
-    description: 找出最能推進理解的下一個問題。
+    description: 從筆記找出一個會改變判斷的問題，可在追問欄補充答案。
   - action_id: mece_decomposition
     press_type: short
     label: 拆解問題（MECE）

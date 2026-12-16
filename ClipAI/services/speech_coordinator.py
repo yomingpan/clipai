@@ -68,7 +68,29 @@ class SpeechCoordinator:
         self._segment_index = 0
         self._popup_step_id: str | None = None
         self._lock = threading.RLock()
+        self._automatic_paused = False
+        self._automatic_generation = 0
+        self._current_is_automatic = False
         self._current: tuple[str, str, CancellationToken, OperationHandle | None] | None = None
+
+    @property
+    def automatic_speech_generation(self) -> int | None:
+        """Freeze at Action admission. A pause invalidates outstanding automatic requests."""
+        with self._lock:
+            return None if self._automatic_paused else self._automatic_generation
+
+    @property
+    def automatic_operation_id(self) -> str | None:
+        with self._lock:
+            return self._current[0] if self._current and self._current_is_automatic else None
+
+    def set_automatic_speech_paused(self, paused: bool) -> str | None:
+        """Return only the automatic operation eligible for scoped cancellation."""
+        with self._lock:
+            if paused and not self._automatic_paused:
+                self._automatic_generation += 1
+            self._automatic_paused = paused
+            return self.automatic_operation_id if paused else None
 
     def create_job(self, *, clipboard_only: bool) -> SpeechJob:
         source = "clipboard" if clipboard_only else "selection"
@@ -91,23 +113,28 @@ class SpeechCoordinator:
     def create_text_job(
         self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
         target: SpeechTarget = "default", remaining: tuple[str, ...] = (), rate_override: str | None = None,
-        step_id: str | None = None,
+        step_id: str | None = None, automatic: bool = False,
     ) -> SpeechJob:
         return self._create_job(
             operation_id=operation_id, workflow_id=workflow_id, text=text, track=False, output_profile=output_profile,
-            target=target, remaining=remaining, rate_override=rate_override, popup=True, step_id=step_id,
+            target=target, remaining=remaining, rate_override=rate_override, popup=True, step_id=step_id, automatic=automatic,
         )
 
     def try_create_text_job(
-        self, *, operation_id: str, workflow_id: str, text: str, output_profile: str | None = None,
+        self, *, operation_id: str, workflow_id: str, text: str, automatic_speech_generation: int,
+        output_profile: str | None = None,
         rate_override: str | None = None, step_id: str | None = None,
     ) -> SpeechJob | None:
         with self._lock:
-            if self._current is not None:
+            if (
+                self._current is not None
+                or self._automatic_paused
+                or self._automatic_generation != automatic_speech_generation
+            ):
                 return None
             return self.create_text_job(
                 operation_id=operation_id, workflow_id=workflow_id, text=text, output_profile=output_profile,
-                rate_override=rate_override, step_id=step_id,
+                rate_override=rate_override, step_id=step_id, automatic=True,
             )
 
     def create_result_job(
@@ -139,6 +166,7 @@ class SpeechCoordinator:
         token: CancellationToken | None = None,
         target: SpeechTarget = "default", remaining: tuple[str, ...] = (), rate_override: str | None = None,
         popup: bool = False,
+        automatic: bool = False,
         resolve_text: Callable[[CancellationToken], str] | None = None,
         output_profile: str | None = None,
         step_id: str | None = None,
@@ -150,6 +178,7 @@ class SpeechCoordinator:
             self._segments = remaining
             self._segment_index = 0
             self._popup_step_id = step_id
+            self._current_is_automatic = automatic
             self._current = (operation_id, workflow_id, token, operation)
 
         def run() -> None:

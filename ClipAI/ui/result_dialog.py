@@ -12,8 +12,7 @@ import webbrowser
 
 import customtkinter as ctk
 
-from ClipAI.core.commands import SetPopupSpeechSpeed, SetSpeechSpeed
-from ClipAI.core.models import SpeechSpeedState
+from ClipAI.core.models import SpeechSpeed, SpeechSpeedState, SpeechTarget
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
 from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader, RuntimeActivityReader
@@ -222,36 +221,29 @@ class ResultDialogPresenter:
         self._speech_speed = state
         for view in self._views.values():
             if view.last_snapshot is not None:
-                self._render_audio(view, view.last_snapshot, project_popup_presentation(view.last_snapshot))
+                snapshot = view.last_snapshot
+                self._render_audio(view, snapshot, project_popup_presentation(snapshot, speech_speed=state))
 
-    def _render_audio(self, view, snapshot, model) -> None:
-        state = getattr(self, "_speech_speed", None)
-        if state is None:
+    def _render_audio(self, view: _SessionView, snapshot: SessionSnapshot, model: PopupPresentationModel) -> None:
+        if getattr(self, "_speech_speed", None) is None:
             return
-        index = snapshot.displayed_step_index
-        ready = snapshot.status is SessionStatus.COMPLETED and 0 <= index < len(snapshot.steps) and "speaker" in snapshot.available_actions
-        step = snapshot.steps[index] if ready else None
-        learning = model.learning_audio
+        audio = model.audio
 
-        def play(target):
+        def play(target: SpeechTarget) -> None:
+            if audio is None:
+                return
             operation_id = (uuid.uuid4().hex if view.speaking else
                             self._popup_control(snapshot.session_id, view).begin_output("speech"))
             if operation_id:
-                self._command_sink(ToggleSpeech(snapshot.session_id, None, operation_id, target, step.step_id))
+                self._command_sink(ToggleSpeech(snapshot.session_id, None, operation_id, target, audio.step_id))
 
-        def speed(value):
-            if step is None:
-                return
-            if learning:
-                self._command_sink(SetSpeechSpeed(value, uuid.uuid4().hex, True,
-                                                  snapshot.session_id if view.speaking else "", step.step_id))
-            else:
-                self._command_sink(SetPopupSpeechSpeed(snapshot.session_id, step.step_id, value))
+        def speed(value: SpeechSpeed) -> None:
+            if audio is not None:
+                self._command_sink(audio.speed_command(
+                    value, workflow_id=snapshot.session_id, speaking=view.speaking, operation_id=uuid.uuid4().hex,
+                ))
 
-        if step is not None and not learning:
-            state = replace(state, selected_speed=step.popup_speech_speed or state.selected_speed,
-                            pending_speed=None, update_pending=False)
-        view.surface.render_audio_controls(ready and state.available, learning, model.pronunciation_segments, state, play, speed)
+        view.surface.render_audio_controls(audio, play, speed)
 
     def render(self, snapshot: SessionSnapshot) -> None:
         self._updates.put(snapshot)
@@ -681,6 +673,7 @@ class ResultDialogPresenter:
         view.step_id = displayed_step_id(snapshot)
         popup_model = project_popup_presentation(
             snapshot,
+            speech_speed=getattr(self, "_speech_speed", None),
             guidance_already_shown=next(
                 op.guidance_already_shown for op in operations if isinstance(op, RenderPopup)
             ),
@@ -852,14 +845,23 @@ class ResultDialogPresenter:
         if view is not None:
             self._command_sink(command_type(session_id, view.surface.selected_text()))
 
-    def _copy(self, session_id: str) -> None:
+    def _copy_choice(self, session_id: str, view: _SessionView, step_id: str, rewrite_only: bool) -> None:
+        snapshot = view.last_snapshot
+        if (self._interactive_view(session_id) is not view or snapshot is None
+                or snapshot.status is not SessionStatus.COMPLETED or "copy" not in snapshot.available_actions
+                or displayed_step_id(snapshot) != step_id or snapshot.presentation is None
+                or not snapshot.presentation.rewrite_text):
+            return
+        self._copy(session_id, excerpt=snapshot.presentation.rewrite_text if rewrite_only else snapshot.content)
+
+    def _copy(self, session_id: str, *, excerpt: str | None = None) -> None:
         view = self._interactive_view(session_id)
         if view is None:
             return
         operation_id = self._popup_control(session_id, view).begin_output("copy")
         if operation_id is None:
             return
-        text = view.surface.selected_text()
+        text = excerpt if excerpt is not None else view.surface.selected_text()
         self._command_sink(CopyResult(session_id, text, operation_id))
 
     def _toggle_speech(self, session_id: str) -> None:
@@ -1384,6 +1386,9 @@ class ResultDialogPresenter:
             lambda event, sid=session_id: self._popup_shortcut(event, self._copy, sid)
         )
         view.surface.bind_content_context_copy(lambda sid=session_id: self._copy(sid))
+        view.surface.bind_copy_choices(
+            lambda step_id, rewrite_only: self._copy_choice(session_id, view, step_id, rewrite_only)
+        )
         if announce_shown:
             control.observe_focus(PopupControlShown())
             if focus_on_show:

@@ -17,6 +17,7 @@ from ClipAI.core.models import (
     ActionVersionContext,
     ActionVariant,
     ComparisonLabels,
+    SourceExcerptLabels,
     EntryActionRef,
     ExternalFallback,
     FeedbackReason,
@@ -521,13 +522,16 @@ def _compile_profile(
     )
     required_markers: list[str] = []
     comparison_prefixes: dict[str, str] = {}
+    excerpt_labels: dict[str, str] = {}
     for marker in skeleton.markers:
         if marker.kind == "control_token":
             required_markers.append(marker.literal)
             continue
         marker_text = localized_markers[marker.marker_id].literal
         _validate_localized_text(marker_text, f"{path}.markers.{marker.marker_id}")
-        if marker.marker_id in _COMPARISON_MARKERS:
+        if marker.marker_id in ("source_excerpt_prefix", "source_unmatched"):
+            excerpt_labels[marker.marker_id] = marker_text
+        elif marker.marker_id in _COMPARISON_MARKERS:
             comparison_prefixes[marker.marker_id] = marker_text
         else:
             required_markers.append(marker_text)
@@ -537,12 +541,18 @@ def _compile_profile(
         if not original or not revised or original == revised:
             _fail("marker_contract_mismatch", f"{path}.markers", "comparison needs distinct original and revised prefixes")
         comparison_labels = ComparisonLabels(original, revised)
+    source_excerpt = None
+    if excerpt_labels:
+        if len(excerpt_labels) != 2:
+            _fail("marker_contract_mismatch", f"{path}.markers", "source excerpt needs a prefix and fallback")
+        source_excerpt = SourceExcerptLabels(excerpt_labels["source_excerpt_prefix"], excerpt_labels["source_unmatched"])
     return OutputProfile(
         id=skeleton.id,
         instruction=localized.instruction,
         required_markers=tuple(required_markers),
         presentation=skeleton.presentation,
         comparison_labels=comparison_labels,
+        source_excerpt=source_excerpt,
     )
 
 

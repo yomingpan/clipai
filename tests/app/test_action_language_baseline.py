@@ -49,6 +49,8 @@ def _resolved_content(value: Any) -> dict[str, Any]:
 
 def _profile_content(value: Any) -> dict[str, Any]:
     payload = asdict(value)
+    if payload["source_excerpt"] is None:
+        payload.pop("source_excerpt")
     if payload["comparison_labels"] is None:
         payload.pop("comparison_labels")
     return payload
@@ -134,7 +136,7 @@ def test_action_language_inventory_and_prompt_contract_are_frozen() -> None:
         shortcut["command"] == "start_action"
         for shortcut in shortcut_payload["shortcuts"]
     ) == 32
-    assert len(profile_payload["profiles"]) == 11
+    assert len(profile_payload["profiles"]) == 12
     assert sum(
         len(category.flagship) + len(category.advanced)
         for category in load_config_bundle().entry_panel.categories

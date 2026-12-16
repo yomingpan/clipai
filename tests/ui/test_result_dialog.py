@@ -93,23 +93,51 @@ def test_real_popup_action_row_supports_voice_visibility_and_keyboard_focus() ->
             assert copy.cget("state") == "normal"
             copy.event_generate("<Return>")
             assert copied == [True]
-            from ClipAI.core.models import SpeechSpeedState
+            from ClipAI.core.popup_presentation import PopupAudioModel
             surface.set_content_chunks([("apple\n蘋果\nAn apple fell.", "body")])
             played = []
             speeds = []
             footer_widgets = surface.footer.grid_slaves()
-            surface.render_audio_controls(True, True, ("apple", "An apple fell."),
-                                          SpeechSpeedState("normal"), played.append, speeds.append)
+            audio = PopupAudioModel("step", True, ("apple", "An apple fell."), "normal", "normal", "fast", False)
+            surface.render_audio_controls(audio, played.append, speeds.append)
             assert surface.footer.grid_slaves() == footer_widgets
             assert surface.audio_speed_button.cget("text") == "1×"
             assert not surface.overflow_actions.winfo_manager()
             assert set(surface.audio_targets) == {"word", "example"}
-            for speed, label in (("fast", "1.25×"), ("super_fast", "1.5×"), ("slow", "0.75×"), ("normal", "1×")):
+            before = surface.content_text.get("1.0", "end")
+            surface._practice_button.invoke()
+            root.update()
+            panel = surface._practice_frame
+            assert panel.winfo_ismapped()
+            check, _, prompt = panel.winfo_children()
+            assert prompt.get("1.0", "end").strip() == "An ____ fell."
+            assert not played and not speeds
+            check.invoke()
+            assert surface._practice_frame is None
+            assert surface.content_text.get("1.0", "end") == before
+            surface._practice_button.invoke()
+            surface.render_audio_controls(None, played.append, speeds.append)
+            assert surface._practice_frame is None
+            assert surface._practice_button is None
+            surface.render_audio_controls(audio, played.append, speeds.append)
+            surface._practice_button.invoke()
+            surface.set_content_chunks([("pear\n梨子\nTry a pear.", "body")])
+            changed = replace(audio, step_id="next", segments=("pear", "Try a pear."))
+            surface.render_audio_controls(changed, played.append, speeds.append)
+            assert surface._practice_frame is None
+            surface._practice_button.invoke()
+            assert surface._practice_frame.winfo_children()[-1].get("1.0", "end").strip() == "Try a ____."
+            surface.set_content_chunks([("apple\n蘋果\nAn apple fell.", "body")])
+            surface.render_audio_controls(audio, played.append, speeds.append)
+            assert surface._practice_frame is None
+            for speed, label, next_speed in (
+                ("fast", "1.25×", "super_fast"), ("super_fast", "1.5×", "slow"),
+                ("slow", "0.75×", "normal"), ("normal", "1×", "fast"),
+            ):
                 surface.audio_speed_button.invoke()
                 assert speeds[-1] == speed
-                surface.render_audio_controls(True, True, ("apple", "An apple fell."),
-                                              SpeechSpeedState("normal", learning_speed=speed),
-                                              played.append, speeds.append)
+                audio = replace(audio, selected_speed=speed, shown_speed=speed, next_speed=next_speed)
+                surface.render_audio_controls(audio, played.append, speeds.append)
                 assert surface.audio_speed_button.cget("text") == label
                 assert not surface.overflow_actions.winfo_manager()
             word_button = surface.inline_audio["word"]
@@ -155,9 +183,8 @@ def test_real_popup_action_row_supports_voice_visibility_and_keyboard_focus() ->
             speed_canvas.event_generate("<ButtonPress-1>", x=10, y=10, rootx=start_x, rooty=start_y)
             speed_canvas.event_generate("<ButtonRelease-1>", x=10, y=10, rootx=start_x, rooty=start_y)
             assert speeds[-1] == "fast" and len(speeds) == 6
-            surface.render_audio_controls(True, True, ("apple", "An apple fell."),
-                                          SpeechSpeedState("normal", learning_speed="fast"),
-                                          played.append, speeds.append)
+            audio = replace(audio, selected_speed="fast", shown_speed="fast", next_speed="super_fast")
+            surface.render_audio_controls(audio, played.append, speeds.append)
             speed_canvas.event_generate("<ButtonPress-1>", x=10, y=10, rootx=start_x, rooty=start_y)
             root.after(400, lambda: hold_elapsed.set(True))
             root.wait_variable(hold_elapsed)
@@ -482,6 +509,9 @@ class Surface:
     def bind_copy_shortcut(self, callback) -> None:
         self.copy_shortcut_callback = callback
 
+    def bind_copy_choices(self, callback) -> None:
+        self.copy_choice = callback
+
     def bind_content_context_copy(self, callback) -> None:
         self.context_copy_callback = callback
 
@@ -612,6 +642,32 @@ def test_copy_and_archive_wait_for_typed_acknowledgment() -> None:
     assert len(events) == 2
     assert isinstance(events[0], CopyResult) and events[0].text == "selected" and events[0].operation_id
     assert isinstance(events[1], ArchiveResult) and events[1].text == "selected" and events[1].operation_id
+
+
+@pytest.mark.parametrize("rewrite_only", [False, True])
+def test_copy_choice_uses_the_displayed_step_and_ignores_stale_requests(rewrite_only) -> None:
+    from ClipAI.core.models import PresentationDocument
+    from ClipAI.core.popup_presentation import project_popup_presentation
+
+    presenter, events = presenter_with_selection("selected")
+    view = presenter._views["s1"]
+    doc = PresentationDocument((), "Full Rewrite and notes", "I might finish by Friday.")
+    step = WorkflowStep("i1", "english_companion", "English", "draft", doc.fallback_text,
+                        "english_improvement", presentation=doc)
+    view.last_snapshot = SessionSnapshot(
+        "s1", 1, SessionStatus.COMPLETED, "english_companion", "English", "model",
+        content=doc.fallback_text, presentation=doc, available_actions=("copy",),
+        steps=(step,), displayed_step_index=0,
+    )
+    assert project_popup_presentation(view.last_snapshot).rewrite_copy_step == "i1"
+    for update in (dict(status=SessionStatus.CREATED), dict(available_actions=()), dict(presentation=None)):
+        assert project_popup_presentation(view.last_snapshot.evolve(**update)).rewrite_copy_step is None
+    presenter._copy_choice("s1", view, "older", rewrite_only)
+    assert not events
+    presenter._copy_choice("s1", view, "i1", rewrite_only)
+    assert len(events) == 1 and isinstance(events[0], CopyResult)
+    assert events[0].text == (doc.rewrite_text if rewrite_only else doc.fallback_text)
+    assert events[0].operation_id
 
 
 def test_refine_voice_draft_emits_frozen_revision_and_selection() -> None:
@@ -2441,4 +2497,98 @@ def test_removed_word_has_real_strikethrough_in_popup() -> None:
         finally:
             dialog.close()
     finally:
+        root.destroy()
+
+
+@pytest.mark.integration
+def test_real_copy_button_previews_then_commits_once_and_cancels():
+    import tkinter as tk
+    import customtkinter as ctk
+    from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
+
+    root = ctk.CTk()
+    root.withdraw()
+    try:
+        host = PrimarySurfaceHost(root, PrimarySurfaceSpec(PopupBounds(20, 20, 400, 336)), None)
+        dialog = BaseDialog(
+            title="Copy", width=400, height=336, master=root, show_on_create=False,
+            primary_surface_host=host, primary_surface_lease=host.acquire(),
+        )
+        try:
+            surface = BaseResultSurface(dialog)
+            calls = []
+            surface.standard_actions.configure(on_copy=lambda: calls.append("short"))
+            surface.bind_copy_choices(lambda step, rewrite: calls.append((step, rewrite)))
+            button = surface._action_buttons["copy"]
+            button.set_step("i1")
+            dialog.show()
+            root.update()
+            tk.Misc.focus_force(button)
+            root.update()
+            assert "按住" in button.tooltip.text
+            assert surface._content_context_menu.index("end") == 1
+            x = button.winfo_rootx() + 10
+            y = button.winfo_rooty() + 10
+
+            def mouse(sequence, position=x):
+                button._canvas.event_generate(sequence, x=10, y=10, rootx=position, rooty=y)
+
+            def hold():
+                mouse("<ButtonPress-1>")
+                elapsed = tk.BooleanVar(root)
+                root.after(410, lambda: elapsed.set(True))
+                root.wait_variable(elapsed)
+                root.update_idletasks()
+                assert [label.cget("text") for label in button._stops] == ["複製全部", "只複製成稿"]
+                slider = button._slider
+                assert 0 <= slider.winfo_x() <= surface.root.winfo_width() - slider.winfo_width()
+                assert button._preview == -1
+
+            mouse("<ButtonPress-1>")
+            assert not calls
+            mouse("<ButtonRelease-1>")
+            assert calls == ["short"]
+            hold()
+            mouse("<ButtonRelease-1>")
+            assert calls == ["short"]
+            for index in (0, 1):
+                hold()
+                stop = button._stops[index]
+                target = stop.winfo_rootx() + stop.winfo_width() // 2
+                mouse("<B1-Motion>", target)
+                assert button._preview == index and len(calls) == index + 1
+                mouse("<ButtonRelease-1>", target)
+                mouse("<ButtonRelease-1>", target)
+                assert calls[-1] == ("i1", bool(index))
+            assert len(calls) == 3
+            hold()
+            button.event_generate("<Escape>")
+            mouse("<ButtonRelease-1>", x + 42)
+            assert not button.gesture_active and len(calls) == 3
+            button.event_generate("<Down>")
+            button.event_generate("<Right>")
+            assert button._preview == 1 and len(calls) == 3
+            button.event_generate("<Return>")
+            assert calls == ["short", ("i1", False), ("i1", True), ("i1", True)]
+            button.event_generate("<Down>")
+            tk.Misc.focus_force(surface.content_text._textbox)
+            root.update()
+            assert not button.gesture_active
+            hold()
+            button.set_step("i2")
+            mouse("<ButtonRelease-1>", x + 42)
+            assert not button.gesture_active and len(calls) == 4
+            mouse("<ButtonPress-1>")
+            button.event_generate("<Control-c>")
+            mouse("<ButtonRelease-1>")
+            assert not button.gesture_active and len(calls) == 4
+            mouse("<ButtonPress-1>")
+            surface.set_standard_action_enabled("copy", False)
+            mouse("<ButtonRelease-1>")
+            assert not button.gesture_active and len(calls) == 4
+        finally:
+            dialog.close()
+    finally:
+        for job in root.tk.call("after", "info"):
+            root.after_cancel(job)
         root.destroy()

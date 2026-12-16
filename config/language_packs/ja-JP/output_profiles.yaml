@@ -2,6 +2,11 @@ schema_version: 1
 profiles:
   plain_text:
     instruction: ''
+  source_reading:
+    instruction: 最後に「原文の位置：」で始まる独立した一行を置き、中心的な主張を支える連続した原文を同じ行から160文字以内で抜き出す。原語と句読点を保ち、引用符、行番号、翻訳、省略を加えない。画像のみの場合や該当箇所がない場合はこの行を省く。
+    markers:
+      source_excerpt_prefix: 原文の位置：
+      source_unmatched: 一致する箇所がありません。原文を確認してください。
   command_readable:
     instruction: |-
       説明文中のコマンド、subcommand、説明対象の主要な引数はMarkdownの太字で示す。例：「**git status** で変更を確認し、**git commit** でステージ済み内容をcommitする」。行内コマンドを単一backtickで囲まない。識別すべき部分だけを強調し、文全体や段落全体を太字にしない。

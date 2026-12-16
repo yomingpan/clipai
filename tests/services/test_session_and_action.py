@@ -317,8 +317,8 @@ def test_execute_invocation_appends_successful_workflow_step() -> None:
     assert controller.snapshot.steps[0].step_id == "i1"
 
 
-@pytest.mark.parametrize("route", ["popup", "popup_and_speech"])
-def test_only_explicit_audio_route_requests_speech_for_an_accepted_popup(route):
+@pytest.mark.parametrize("route,generation", [("popup", 0), ("popup_and_speech", 3), ("popup_and_speech", None)])
+def test_only_explicit_audio_route_requests_speech_for_an_accepted_popup(route, generation):
     controller = WorkflowController(
         SessionSnapshot("w1", 0, SessionStatus.CREATED, "english", "English", "model"),
         RecordingPresenter(),
@@ -327,7 +327,7 @@ def test_only_explicit_audio_route_requests_speech_for_an_accepted_popup(route):
     image = ImageContent(b"dog photo", "image/png")
     invocation = ActionInvocation(
         "i1", "english", "short", InputTarget("external_text", InputDocument("", "clipboard", image=image)),
-        result_route=route, workflow_id="w1",
+        result_route=route, workflow_id="w1", automatic_speech_generation=generation,
     )
     controller.begin_invocation(invocation, resolved)
     ready = []
@@ -345,7 +345,10 @@ def test_only_explicit_audio_route_requests_speech_for_an_accepted_popup(route):
         resolved, invocation, controller, binding=binding(ImageProvider()),
     ))
     assert controller.snapshot.status is SessionStatus.COMPLETED
-    assert ready == ([SpeakAcceptedResult("w1", "i1")] if route == "popup_and_speech" else [])
+    assert ready == (
+        [SpeakAcceptedResult("w1", "i1", generation)]
+        if route == "popup_and_speech" and generation is not None else []
+    )
 
 
 def test_refine_voice_draft_replaces_only_the_frozen_range_and_returns_to_review() -> None:
@@ -840,3 +843,73 @@ def test_result_processor_keeps_scroll_gap_out_of_canonical_output() -> None:
     assert result.text.endswith("Answer: Use it.")
     assert result.document is not None
     assert any(block.kind == "spacer" for block in result.document.blocks)
+
+
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        ("Quote: **team** grew", "Quote: L3 · **team** grew"),
+        ("Quote: Tool caused it", "Quote: unmatched"),
+        ("Quote: clipboard", "Quote: unmatched"),
+        ("Quote: **team** grew\nQuote: cost", "Quote: unmatched"),
+        ("", "Quote: unmatched"),
+    ],
+)
+def test_article_locator_matches_frozen_selection_only(candidate, expected) -> None:
+    from ClipAI.core.models import SourceExcerptLabels
+
+    profile = OutputProfile("reading", "", source_excerpt=SourceExcerptLabels("Quote: ", "unmatched"))
+    catalog = OutputProfileCatalog([profile])
+    clipboard = FakeClipboard("clipboard")
+    executor = ActionExecutor(
+        input_resolver=InputResolver(clipboard, FakeSelection("cost\r\n\r\n**team** grew")),
+        prompt_builder=PromptBuilder(output_profiles=catalog),
+        result_processor=ResultProcessor(catalog),
+        default_temperature=0.2,
+    )
+    controller = run_invocation(
+        executor, provider=FakeProvider("Observation\n" + candidate),
+        resolved_action=replace(action(), output_profile="reading", stream=False),
+    )
+    snapshot = controller.snapshot
+    assert snapshot.content == "Observation\n\n" + expected
+    assert snapshot.presentation.fallback_text == snapshot.content
+    assert snapshot.presentation.blocks[-1].spans[0].text == expected
+    assert clipboard.writes == []
+
+
+def test_article_follow_up_locates_only_original_text_across_turns() -> None:
+    from ClipAI.core.models import SourceExcerptLabels
+
+    profile = OutputProfile("reading", "", source_excerpt=SourceExcerptLabels("Quote: ", "unmatched"))
+    catalog = OutputProfileCatalog([profile])
+    selection = FakeSelection("Timing\nTeam grew")
+    executor = ActionExecutor(
+        input_resolver=InputResolver(FakeClipboard("other"), selection),
+        prompt_builder=PromptBuilder(output_profiles=catalog),
+        result_processor=ResultProcessor(catalog),
+        default_temperature=0.2,
+    )
+    resolved = replace(action(), output_profile="reading", stream=False)
+    controller = run_invocation(
+        executor, provider=FakeProvider("Summary\nQuote: Timing"), resolved_action=resolved,
+    )
+    selection.text = "different"
+    for i, (candidate, expected) in enumerate((
+        ("Team grew", "L2 · Team grew"),
+        ("question", "unmatched"),
+        ("Team grew", "L2 · Team grew"),
+    )):
+        follow = ActionInvocation(
+            f"turn-{i}", resolved.id, "short", InputTarget("workflow_result"),
+            workflow_id="w1", parent_step_id=controller.snapshot.steps[-1].step_id,
+        )
+        continuation = FollowUpContinuation.for_action(
+            resolved, "question", history=controller.snapshot.steps,
+        )
+        controller.begin_invocation(follow, resolved)
+        asyncio.run(executor.execute_follow_up_invocation(
+            continuation, follow, controller, binding=binding(FakeProvider(f"Answer\nQuote: {candidate}")),
+        ))
+        assert controller.snapshot.content == f"Answer\n\nQuote: {expected}"
+        assert controller.snapshot.steps[-1].input_text == "question"
