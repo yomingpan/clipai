@@ -84,11 +84,14 @@ def test_error_is_sticky_while_an_operation_remains() -> None:
     assert coordinator.last_error is not None
 
 
-def test_error_remains_visible_when_an_operation_starts_or_finishes() -> None:
+def test_new_speech_replaces_previous_error_before_playback_finishes() -> None:
     coordinator, indicator, scheduler = make_coordinator()
-    failed = coordinator.start("llm:1", "llm")
+    failed = coordinator.start("tts:0", "tts")
     failed.fail()
+    assert indicator.statuses[-1] == "error"
     tts = coordinator.start("tts:1", "tts")
+    assert indicator.statuses[-1] == "processing"
+    assert coordinator.last_error is None
     tts.succeed()
     assert indicator.statuses[-1] == "success"
     assert coordinator.last_error is None

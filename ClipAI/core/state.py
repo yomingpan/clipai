@@ -68,6 +68,9 @@ class CancellationToken:
     def cancel(self) -> None:
         self._event.set()
 
+    def wait(self, timeout: float | None = None) -> bool:
+        return self._event.wait(timeout)
+
 
 @dataclass(frozen=True)
 class SessionSnapshot:
@@ -110,6 +113,7 @@ class SessionSnapshot:
     contextual_source_kind: str = ""
     question_composer_revision: int = 0
     input_recovery: InputRecovery | None = field(default=None, repr=False)
+    can_regenerate: bool = False
 
     def evolve(self, **changes: object) -> SessionSnapshot:
         return replace(self, revision=self.revision + 1, **changes)

@@ -46,7 +46,7 @@ class ActionCatalog:
             prompt=variant.prompt if variant else action.prompt,
             press_type=press_type,
             input_mode=action.input_mode,
-            output_mode=action.output_mode,
+            output_mode=variant.output_mode if variant and variant.output_mode else action.output_mode,
             temperature=action.temperature,
             output_profile=variant.output_profile if variant and variant.output_profile else action.output_profile,
             external_fallback=action.external_fallback,

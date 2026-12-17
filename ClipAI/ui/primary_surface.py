@@ -80,26 +80,30 @@ class PrimarySurfaceHost:
 
         window = self._window
         bounds = spec.bounds
-        window.withdraw()
-        window.title(spec.title)
-        window.geometry(
-            f"{bounds.width}x{bounds.height}+{bounds.x}+{bounds.y}"
-        )
-        window.minsize(spec.minimum_width, spec.minimum_height)
-        window.configure(fg_color=spec.background_color)
-        if spec.frameless:
-            window.overrideredirect(True)
-        if spec.transparent_background:
-            try:
-                window.attributes("-transparentcolor", spec.background_color)
-            except Exception:
-                pass
-        if spec.topmost:
-            window.attributes("-topmost", True)
-        window.update_idletasks()
-        dpi_resampler(window)
-        if spec.hide_from_task_switcher:
-            window.after_idle(self.hide_from_task_switcher)
+        try:
+            window.withdraw()
+            window.title(spec.title)
+            window.geometry(
+                f"{bounds.width}x{bounds.height}+{bounds.x}+{bounds.y}"
+            )
+            window.minsize(spec.minimum_width, spec.minimum_height)
+            window.configure(fg_color=spec.background_color)
+            if spec.frameless:
+                window.overrideredirect(True)
+            if spec.transparent_background:
+                try:
+                    window.attributes("-transparentcolor", spec.background_color)
+                except Exception:
+                    pass
+            if spec.topmost:
+                window.attributes("-topmost", True)
+            window.update_idletasks()
+            dpi_resampler(window)
+            if spec.hide_from_task_switcher:
+                window.after_idle(self.hide_from_task_switcher)
+        except Exception:
+            self._lifecycle.close()
+            raise
 
     @property
     def window(self) -> tk.Misc:
@@ -203,7 +207,7 @@ class PrimarySurfaceHost:
         x: int | None = None,
         y: int | None = None,
     ) -> None:
-        bounds = self.current_bounds()
+        bounds = None if x is not None and y is not None else self.current_bounds()
         target_x = x if x is not None else (bounds.x if bounds is not None else 0)
         target_y = y if y is not None else (bounds.y if bounds is not None else 0)
         self._window.geometry(f"{width}x{height}+{target_x}+{target_y}")
@@ -267,7 +271,6 @@ class PrimarySurfaceHost:
         return not self.is_closed and lease in self._leases
 
     def _toolkit_child_id(self) -> int:
-        self._window.update_idletasks()
         return int(self._window.winfo_id())
 
     def _activate_native_window(self, window: tk.Misc) -> bool:

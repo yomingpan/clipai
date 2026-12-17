@@ -4,6 +4,32 @@ import tkinter as tk
 from typing import Callable
 
 
+def owned_window_is_open(window: tk.Misc | None) -> bool:
+    if window is None:
+        return False
+    try:
+        return bool(window.winfo_exists() and window.winfo_viewable())
+    except tk.TclError:
+        return True
+
+
+def cancel_widget_timers(window: tk.Misc) -> None:
+    """Cancel Tcl timers registered by widgets in a subtree before destroying it."""
+    try:
+        widgets = [window]
+        commands: set[str] = set()
+        while widgets:
+            widget = widgets.pop()
+            commands.update(widget._tclCommands or ())
+            widgets.extend(widget.winfo_children())
+        for job in window.tk.splitlist(window.tk.call("after", "info")):
+            command, _kind = window.tk.splitlist(window.tk.call("after", "info", job))
+            if command in commands:
+                window.tk.call("after", "cancel", job)
+    except tk.TclError:
+        pass
+
+
 class DialogLifecycle:
     def __init__(
         self,
@@ -31,12 +57,7 @@ class DialogLifecycle:
         if self._closed:
             return
         self._closed = True
-        for job_id in list(self._scheduled_jobs):
-            try:
-                self._root.after_cancel(job_id)
-            except tk.TclError:
-                pass
-        self._scheduled_jobs.clear()
+        self.cancel_scheduled()
 
         for unsubscribe in list(self._unsubscribers):
             unsubscribe()
@@ -47,10 +68,20 @@ class DialogLifecycle:
                 self._root.quit()
             except tk.TclError:
                 pass
+        if isinstance(self._root, tk.Misc):
+            cancel_widget_timers(self._root)
         try:
             self._root.destroy()
         except tk.TclError:
             pass
+
+    def cancel_scheduled(self) -> None:
+        for job_id in list(self._scheduled_jobs):
+            try:
+                self._root.after_cancel(job_id)
+            except tk.TclError:
+                pass
+        self._scheduled_jobs.clear()
 
     def schedule(self, delay_ms: int, callback: Callable[[], None]) -> str:
         def run_once() -> None:

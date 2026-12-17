@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from ClipAI.core.models import EntryPanelSnapshot, PopupBounds
+import pytest
+
+from ClipAI.core.models import DisplayMetrics, EntryPanelSnapshot, PopupBounds
 from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
 from ClipAI.ui.result_dialog import ResultDialogPresenter, _PrimaryEntrySurface, _SessionView
 
@@ -71,6 +73,20 @@ def make_host():
         dpi_resampler=lambda value: value.events.append("dpi"),
     )
     return host, window, native
+
+
+def test_host_setup_failure_disposes_its_partially_constructed_window() -> None:
+    window = Window()
+
+    def fail_dpi(_window):
+        raise RuntimeError("fixture DPI failure")
+
+    with pytest.raises(RuntimeError, match="fixture DPI failure"):
+        PrimarySurfaceHost(
+            object(), PrimarySurfaceSpec(PopupBounds(20, 30, 400, 320)), None,
+            window_factory=lambda _master: window, dpi_resampler=fail_dpi,
+        )
+    assert window.events[-1] == "destroy"
 
 
 def test_host_owns_one_shell_geometry_dpi_and_native_registration() -> None:
@@ -152,12 +168,25 @@ def test_host_owns_drag_and_resize_for_every_mounted_view() -> None:
     assert window.events[-1] == ("geometry", "460x350+50+60")
 
 
+def test_known_position_and_native_id_skip_redundant_layout_flushes() -> None:
+    host, window, _native = make_host()
+    lease = host.acquire()
+    host.mount(lease, View())
+    baseline_updates = window.events.count("update")
+
+    host.resize(460, 350, x=90, y=100)
+    host.apply_visibility("visible_no_activate")
+
+    assert window.events.count("update") == baseline_updates
+    assert ("geometry", "460x350+90+100") in window.events
+
+
 def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypatch) -> None:
     events = []
 
     class Metrics:
         def current(self):
-            return object()
+            return DisplayMetrics(1, 0, 0, 1920, 1080, 0, 0)
 
     class Layout:
         def calculate(self, _metrics):
@@ -170,16 +199,26 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
             events.append("acquire")
             return "lease"
 
+        def mount(self, _lease, _dialog):
+            return True
+
     class Dialog:
         def __init__(self, **kwargs):
             events.append(("dialog", kwargs))
+            self.primary_surface_host = kwargs["primary_surface_host"]
+            self.primary_surface_lease = kwargs["primary_surface_lease"]
+        def bind_close_request(self, _callback):
+            pass
+
         def show(self):
             events.append("show")
             return True
 
     class Surface:
-        def __init__(self, dialog):
+        def __init__(self, dialog, *, key_state_reader, deferred):
+            assert not deferred
             events.append(("surface", dialog))
+            assert key_state_reader("enter") is False
             self.close_button = type("Button", (), {"configure": lambda _self, **_kwargs: events.append("close-bound")})()
             self.pin_button = type("Button", (), {"configure": lambda _self, **_kwargs: events.append("pin-bound")})()
         def bind_clipboard_choice(self, callback):
@@ -200,6 +239,8 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
     presenter._display_metrics = Metrics()
     presenter._layout_policy = Layout()
     presenter._native_window_surface = "native"
+    presenter._key_state_reader = lambda _token: False
+    presenter._finish_unbound_view = lambda _candidate: None
 
     presenter._create_view("workflow-1")
 
@@ -219,7 +260,7 @@ def test_result_presenter_builds_existing_popup_content_in_primary_host(monkeypa
 def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch) -> None:
     class Metrics:
         def current(self):
-            return object()
+            return DisplayMetrics(1, 0, 0, 1920, 1080, 0, 0)
 
     class Layout:
         def calculate(self, _metrics):
@@ -232,8 +273,15 @@ def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch)
         def acquire(self):
             return "lease"
 
+        def mount(self, _lease, _dialog):
+            return True
+
     class Dialog:
-        def __init__(self, **_kwargs):
+        def __init__(self, **kwargs):
+            self.primary_surface_host = kwargs["primary_surface_host"]
+            self.primary_surface_lease = kwargs["primary_surface_lease"]
+
+        def bind_close_request(self, _callback):
             pass
 
         def show(self):
@@ -244,7 +292,9 @@ def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch)
             pass
 
     class Surface:
-        def __init__(self, _dialog):
+        def __init__(self, _dialog, *, key_state_reader, deferred):
+            assert not deferred
+            assert key_state_reader("enter") is False
             self.close_button = Button()
             self.pin_button = Button()
             self.binding_counts = {"back": 0, "actions": 0, "feedback": 0}
@@ -270,6 +320,8 @@ def test_popup_callbacks_bind_once_and_feedback_reads_the_live_step(monkeypatch)
     presenter._display_metrics = Metrics()
     presenter._layout_policy = Layout()
     presenter._native_window_surface = "native"
+    presenter._key_state_reader = lambda _token: False
+    presenter._finish_unbound_view = lambda _candidate: None
     submitted = []
     presenter._submit_feedback = lambda workflow, step, *_args: submitted.append((workflow, step))
 

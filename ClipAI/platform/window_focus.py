@@ -133,7 +133,7 @@ def _read_windows_target(handle: int, own_process_id: int) -> tuple[int, str, st
     if not process_id.value or process_id.value == own_process_id:
         return None
     title = _window_title(user32, handle)
-    application_name = _process_name(process_id.value)
+    application_name = process_executable_name(process_id.value, unavailable="Windows app")
     return process_id.value, application_name, title
 
 
@@ -149,24 +149,27 @@ def _window_title(user32, handle: int) -> str:
         return ""
 
 
-def _process_name(process_id: int) -> str:
-    kernel32 = ctypes.windll.kernel32
-    configure_win32_api(ctypes.windll.user32, kernel32)
+def process_executable_name(process_id: int, *, unavailable: str = "unavailable") -> str:
+    if process_id <= 0:
+        return unavailable
+    kernel32 = None
     handle = None
     try:
+        kernel32 = ctypes.windll.kernel32
+        configure_win32_api(ctypes.windll.user32, kernel32)
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, process_id)
         if not handle:
-            return "Windows app"
+            return unavailable
         size = ctypes.c_ulong(32768)
         buffer = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return "Windows app"
-        return Path(buffer.value).stem or "Windows app"
-    except (AttributeError, OSError, TypeError, ValueError):
-        return "Windows app"
+            return unavailable
+        return Path(buffer.value).stem or unavailable
+    except Exception:
+        return unavailable
     finally:
         if handle:
             try:
                 kernel32.CloseHandle(handle)
-            except (AttributeError, OSError, TypeError, ValueError):
+            except Exception:
                 pass

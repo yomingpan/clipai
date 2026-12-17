@@ -14,7 +14,6 @@ from ClipAI.core.models import ActionFeedbackContract, FeedbackReason, PasteTarg
 from ClipAI.core.popup_presentation import PopupFeedbackModel, PopupPresentationModel
 from ClipAI.ui.base_dialog import (
     ACTION_ICON_FONT_FAMILY,
-    ACTION_COLOR,
     ACTION_HOVER_COLOR,
     CONTENT_COLOR,
     CHECK_ICON,
@@ -22,6 +21,8 @@ from ClipAI.ui.base_dialog import (
     DISPLAY_BREAK_HINT,
     DISPLAY_BREAK_TAG,
     PASTE_ICON,
+    POPUP_ACTION_HOVER_COLOR,
+    POPUP_ACTION_SUCCESS_COLOR,
     POPUP_FONT_SIZES,
     PRESENTATION_TAG_FONTS,
     PRESENTATION_TAG_STYLES,
@@ -53,11 +54,129 @@ from ClipAI.ui.base_dialog import (
     configure_tooltip_layer,
     compact_action_message,
     insert_display_text,
+    install_ime_halfwidth_punctuation_fix,
+    install_select_all_shortcut,
     paste_target_display_text,
+    word_selection_bounds,
+    paragraph_selection_bounds,
     _CanonicalSelectionSegment,
     _canonical_selection_text,
 )
 from ClipAI.ui.dialog_lifecycle import DialogLifecycle
+from ClipAI.ui.presentation_render import RenderedContent
+
+
+def test_read_only_semantic_content_never_reconstructs_from_widget():
+    from ClipAI.ui.presentation_render import RenderedContent
+    class Widget:
+        def get(self, *args):
+            pytest.fail('read-only canonical content must not read widget')
+    surface = BaseResultSurface.__new__(BaseResultSurface)
+    surface.content_text = Widget()
+    surface._rendered_content = RenderedContent.from_chunks([('# Canonical\n', 'body')])
+    surface._editable_content_changed = None
+    assert surface.semantic_content() == '# Canonical\n'
+
+
+def test_editable_semantic_content_reads_live_widget_and_strips_hints():
+    class Widget:
+        def get(self, *args):
+            return 'live' + DISPLAY_BREAK_HINT + ' draft'
+    surface = BaseResultSurface.__new__(BaseResultSurface)
+    surface.content_text = Widget()
+    surface._editable_content_changed = lambda _: None
+    assert surface.semantic_content() == 'live draft'
+
+
+def test_editing_toggle_preserves_rendered_block_ranges():
+    from ClipAI.ui.presentation_render import RenderedContent
+    class Widget:
+        def configure(self, **kwargs): pass
+        def unbind(self, *args): pass
+    surface = BaseResultSurface.__new__(BaseResultSurface)
+    surface.content_text = Widget()
+    surface._editable_content_changed = None
+    surface._rendered_content = RenderedContent('original', block_ranges=((0, 8),))
+    surface.set_voice_draft_editing(True)
+    surface.set_voice_draft_editing(False)
+    assert surface._rendered_content.block_ranges == ((0, 8),)
+
+
+def test_ime_halfwidth_punctuation_fix_inserts_only_mismapped_printable_characters() -> None:
+    class Widget:
+        def __init__(self) -> None:
+            self.binding = None
+            self.insertions = []
+
+        def bind(self, sequence, callback, add=None) -> None:
+            self.binding = (sequence, callback, add)
+
+        def insert(self, index, text) -> None:
+            self.insertions.append((index, text))
+
+    widget = Widget()
+    install_ime_halfwidth_punctuation_fix(widget)
+    _, handler, add = widget.binding
+
+    assert handler(type("Event", (), {"char": ",", "keysym": "Left"})()) == "break"
+    assert handler(type("Event", (), {"char": "", "keysym": "Left"})()) is None
+    assert handler(type("Event", (), {"char": ".", "keysym": "period"})()) is None
+    assert widget.insertions == [("insert", ",")]
+    assert add == "+"
+
+
+@pytest.mark.parametrize(
+    ("text", "index", "expected"),
+    (
+        ("OK,有的時候projects is a good thing", 10, (7, 15)),
+        ("OK,有的時候projects is a good thing", 4, (3, 7)),
+        ("かなカナABC", 1, (0, 4)),
+        ("한글Latin", 1, (0, 2)),
+        ("hello world", 6, (6, 11)),
+        ("hello world", 5, (5, 6)),
+        ("", 0, (0, 0)),
+    ),
+)
+def test_word_selection_bounds_keep_adjacent_writing_systems_separate(text, index, expected) -> None:
+    assert word_selection_bounds(text, index) == expected
+
+
+@pytest.mark.parametrize(
+    ("index", "expected"),
+    (
+        (2, (0, 11)),
+        (8, (0, 11)),
+        (12, (12, 16)),
+    ),
+)
+def test_paragraph_selection_keeps_single_newlines_and_stops_at_blank_lines(index, expected) -> None:
+    assert paragraph_selection_bounds("first\nnext\n\nlast", index) == expected
+
+
+def test_select_all_shortcut_overrides_tk_default_and_breaks_propagation() -> None:
+    class Entry:
+        def __init__(self) -> None:
+            self.bindings = {}
+            self.selection = None
+
+        def bind(self, sequence, callback, add=None) -> None:
+            self.bindings[sequence] = callback
+
+        def winfo_class(self) -> str:
+            return "Entry"
+
+        def select_range(self, start, end) -> None:
+            self.selection = (start, end)
+
+        def icursor(self, index) -> None:
+            self.cursor = index
+
+    widget = Entry()
+    install_select_all_shortcut(widget)
+
+    assert widget.bindings["<Control-a>"](object()) == "break"
+    assert widget.selection == (0, "end")
+    assert widget.cursor == "end"
 
 
 def test_external_output_visibility_actions_are_mechanical() -> None:
@@ -69,6 +188,7 @@ def test_external_output_visibility_actions_are_mechanical() -> None:
             return True
 
     dialog = BaseDialog.__new__(BaseDialog)
+    dialog._unbound = False
     dialog._primary_surface_host = Host()
 
     dialog.apply_external_output_visibility("hidden")
@@ -425,7 +545,7 @@ def test_voice_draft_content_refresh_preserves_the_current_caret() -> None:
 
     surface = BaseResultSurface.__new__(BaseResultSurface)
     surface.content_text = ContentText()
-    surface._canonical_selection_segments = ()
+    surface._rendered_content = RenderedContent()
 
     surface.set_editable_content("new authoritative draft", lambda _text: None)
 
@@ -470,7 +590,7 @@ def test_finalized_voice_insertion_moves_caret_to_inserted_text_end() -> None:
 
     surface = BaseResultSurface.__new__(BaseResultSurface)
     surface.content_text = ContentText()
-    surface._canonical_selection_segments = ()
+    surface._rendered_content = RenderedContent()
 
     surface.set_editable_content(
         "first second",
@@ -565,16 +685,12 @@ def test_canvas_configure_drives_surface_from_observed_allocation() -> None:
         def resize(self, *args, **kwargs) -> None:
             self.resize_call = (args, kwargs)
 
-    class Canvas:
+    class ContentFrame:
         def __init__(self) -> None:
-            self.coords_call = None
-            self.itemconfigure_call = None
+            self.placement = None
 
-        def coords(self, *args) -> None:
-            self.coords_call = args
-
-        def itemconfigure(self, *args, **kwargs) -> None:
-            self.itemconfigure_call = (args, kwargs)
+        def place(self, **kwargs) -> None:
+            self.placement = kwargs
 
     class Flash:
         def __init__(self) -> None:
@@ -589,16 +705,14 @@ def test_canvas_configure_drives_surface_from_observed_allocation() -> None:
     dialog._surface_inset = 8
     dialog._corner_radius = 18
     dialog._border_inset = 2
-    dialog._surface_window = "surface"
     dialog._painter = Painter()
-    dialog.canvas = Canvas()
+    dialog.surface = ContentFrame()
     dialog._flash_controller = Flash()
 
     dialog._on_canvas_configure(type("Event", (), {"width": 800, "height": 640})())
 
     assert dialog._painter.resize_call == ((800, 640), {"radius": 36, "inset": 4})
-    assert dialog.canvas.coords_call == ("surface", 16, 16)
-    assert dialog.canvas.itemconfigure_call == (("surface",), {"width": 768, "height": 608})
+    assert dialog.surface.placement == {"x": 16, "y": 16, "width": 768, "height": 608}
     assert dialog._flash_controller.redraws == 1
 
 
@@ -693,6 +807,7 @@ def test_withdrawn_dialog_can_be_revealed_after_content_is_built() -> None:
             return True
 
     dialog = BaseDialog.__new__(BaseDialog)
+    dialog._unbound = False
     dialog._primary_surface_host = Host()
     dialog._primary_surface_lease = "result-lease"
 
@@ -794,6 +909,27 @@ def test_dialog_lifecycle_exposes_closed_state() -> None:
     assert lifecycle.is_closed is True
 
 
+def test_dialog_lifecycle_can_cancel_scheduled_work_without_closing_window() -> None:
+    class Root:
+        def __init__(self):
+            self.cancelled = []
+            self.destroyed = False
+        def after(self, _delay, _callback): return "job-1"
+        def after_cancel(self, job): self.cancelled.append(job)
+        def destroy(self): self.destroyed = True
+        def quit(self): pass
+
+    root = Root()
+    lifecycle = DialogLifecycle(root)
+    lifecycle.schedule(10, lambda: None)
+
+    lifecycle.cancel_scheduled()
+
+    assert root.cancelled == ["job-1"]
+    assert lifecycle.is_closed is False
+    assert root.destroyed is False
+
+
 def test_dialog_lifecycle_focus_reports_verified_toolkit_focus() -> None:
     class Root:
         def __init__(self) -> None:
@@ -866,6 +1002,7 @@ def test_dialog_lifecycle_requires_native_window_activation_when_configured() ->
 def test_native_close_request_uses_callback_instead_of_destroying_the_dialog() -> None:
     events: list[str] = []
     dialog = BaseDialog.__new__(BaseDialog)
+    dialog._unbound = False
     dialog._on_close_request = lambda: events.append("close-requested")
     dialog.close = lambda: events.append("destroyed")
     dialog._primary_surface_host = type(
@@ -904,12 +1041,22 @@ def test_base_dialog_delegates_drag_binding_to_shared_controller() -> None:
 
 
 def test_standard_result_actions_expose_trusted_slots_in_order() -> None:
-    assert [spec.slot_id for spec in STANDARD_RESULT_ACTIONS] == ["speaker", "copy", "paste", "archive", "follow_up"]
+    assert [spec.slot_id for spec in STANDARD_RESULT_ACTIONS] == [
+        "speaker",
+        "copy",
+        "paste",
+        "archive",
+        "regenerate",
+        "refine",
+        "follow_up",
+    ]
     assert [spec.icon for spec in STANDARD_RESULT_ACTIONS] == [
         SPEAKER_ICON,
         COPY_ICON,
         PASTE_ICON,
         ARCHIVE_ICON,
+        "↻",
+        "\uE70F",
         FOLLOW_UP_ICON,
     ]
     assert [spec.tooltip for spec in STANDARD_RESULT_ACTIONS] == [
@@ -917,6 +1064,8 @@ def test_standard_result_actions_expose_trusted_slots_in_order() -> None:
         "Copy result (Ctrl+C)",
         "Paste result to target",
         "Archive result (Ctrl+S)",
+        "Regenerate result (Ctrl+R)",
+        "Refine dictation (Ctrl+P)",
         "Ask follow-up (Ctrl+/)",
     ]
     assert [spec.active_tooltip for spec in STANDARD_RESULT_ACTIONS] == [
@@ -924,6 +1073,8 @@ def test_standard_result_actions_expose_trusted_slots_in_order() -> None:
         "Copy accepted (Ctrl+C)",
         None,
         "Archive accepted (Ctrl+S)",
+        None,
+        None,
         "Close follow-up (Ctrl+/)",
     ]
 
@@ -1011,7 +1162,7 @@ def test_action_slot_selects_text_font_only_for_word_labels(monkeypatch) -> None
         def pack(self, **_options) -> None:
             pass
 
-    monkeypatch.setattr(ctk, "CTkButton", Button)
+    monkeypatch.setattr("ClipAI.ui.base_dialog._PopupActionButton", Button)
     monkeypatch.setattr(ctk, "CTkFont", lambda **options: options)
     surface = BaseResultSurface.__new__(BaseResultSurface)
     surface.actions = object()
@@ -1027,10 +1178,11 @@ def test_action_slot_selects_text_font_only_for_word_labels(monkeypatch) -> None
 
 
 def test_primary_and_overflow_action_placement_is_stable() -> None:
-    primary = [spec.slot_id for spec in STANDARD_RESULT_ACTIONS if spec.slot_id not in {"paste", "archive"}]
-    overflow = [spec.slot_id for spec in STANDARD_RESULT_ACTIONS if spec.slot_id in {"paste", "archive"}]
+    overflow_slots = {"paste", "archive", "regenerate", "refine"}
+    primary = [spec.slot_id for spec in STANDARD_RESULT_ACTIONS if spec.slot_id not in overflow_slots]
+    overflow = [spec.slot_id for spec in STANDARD_RESULT_ACTIONS if spec.slot_id in overflow_slots]
     assert primary == ["speaker", "copy", "follow_up"]
-    assert overflow == ["paste", "archive"]
+    assert overflow == ["paste", "archive", "regenerate", "refine"]
 
 
 def test_presentation_tags_avoid_customtkinter_forbidden_font_option() -> None:
@@ -1217,6 +1369,9 @@ def test_presentation_surface_returns_canonical_markdown_for_rendered_selection(
     from ClipAI.services.presentation import MarkdownPresentationParser
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
             self.selection = (0, 0)
@@ -1249,6 +1404,40 @@ def test_presentation_surface_returns_canonical_markdown_for_rendered_selection(
     assert surface.selected_text() == "- **First** item\n- *Second*"
 
 
+def test_presentation_surface_records_whole_multiline_blocks_for_triple_click() -> None:
+    from ClipAI.services.presentation import MarkdownPresentationParser
+    from ClipAI.ui.text_layout import strip_display_break_hints
+
+    class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
+        def __init__(self) -> None:
+            self.text = ""
+
+        def configure(self, **_kwargs) -> None:
+            pass
+
+        def delete(self, *_args) -> None:
+            self.text = ""
+
+        def insert(self, _index, text, _tags) -> None:
+            self.text += text
+
+    surface = BaseResultSurface.__new__(BaseResultSurface)
+    surface.content_text = Textbox()
+    surface._list_indent_prefixes = {}
+    surface.set_presentation_document(
+        MarkdownPresentationParser().parse("# Title\n\nfirst\nnext\n\n- item")
+    )
+
+    blocks = tuple(
+        strip_display_break_hints(surface.content_text.text[start:end]).strip()
+        for start, end in surface._rendered_content.block_ranges
+    )
+    assert blocks == ("Title", "first\nnext", "• item")
+
+
 def test_presentation_surface_projects_double_clicked_word_without_partial_break_hints() -> None:
     class Textbox:
         def get(self, start, end) -> str:
@@ -1262,11 +1451,24 @@ def test_presentation_surface_projects_double_clicked_word_without_partial_break
 
     surface = BaseResultSurface.__new__(BaseResultSurface)
     surface.content_text = Textbox()
-    surface._canonical_selection_segments = (
+    surface._rendered_content = RenderedContent(selection_segments=(
         _CanonicalSelectionSegment(0, "prefix appetizer pronunciation", "prefix appetizer pronunciation"),
-    )
+    ))
 
     assert surface.selected_text() == "appetizer"
+
+
+def test_surface_selection_keeps_selected_boundary_whitespace() -> None:
+    class Textbox:
+        def get(self, start, end) -> str:
+            assert (start, end) == ("sel.first", "sel.last")
+            return " first line\n"
+
+    surface = BaseResultSurface.__new__(BaseResultSurface)
+    surface.content_text = Textbox()
+    surface._rendered_content = RenderedContent()
+
+    assert surface.selected_text() == " first line\n"
 
 
 @pytest.mark.parametrize(
@@ -1275,7 +1477,7 @@ def test_presentation_surface_projects_double_clicked_word_without_partial_break
         ("A I", "I"),
         (
             "- I went from [not doing X] to [basically doing Y].",
-            "I went from [not doing X] to [basically doing Y].",
+            " I went from [not doing X] to [basically doing Y].",
         ),
     ),
 )
@@ -1286,6 +1488,9 @@ def test_presentation_surface_preserves_selection_after_a_semantic_space(
     from ClipAI.services.presentation import MarkdownPresentationParser
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
             self.selection = (0, 0)
@@ -1329,6 +1534,9 @@ def test_presentation_surface_renders_retrieval_spacer_without_showing_marker() 
     from ClipAI.services.presentation import MarkdownPresentationParser
 
     class Textbox:
+        def yview(self):
+            return (0.0, 1.0)
+
         def __init__(self) -> None:
             self.text = ""
             self.insertions = []
@@ -1419,6 +1627,9 @@ def test_tooltip_renders_for_native_tk_widget_using_widget_scaling(monkeypatch) 
             pass
 
     class Widget:
+        def winfo_viewable(self):
+            return True
+
         def bind(self, *_args, **_kwargs) -> None:
             pass
 
@@ -1493,6 +1704,9 @@ def test_tooltip_destroys_unrendered_window_on_label_failure(monkeypatch) -> Non
             pass
 
     class Widget:
+        def winfo_viewable(self):
+            return True
+
         def bind(self, *_args, **_kwargs) -> None:
             pass
 
@@ -1546,8 +1760,8 @@ def test_standard_result_action_idle_style_is_uniform() -> None:
 
     assert StandardResultActions.style_for(spec, False) == {
         "text": SPEAKER_ICON,
-        "fg_color": ACTION_COLOR,
-        "hover_color": ACTION_HOVER_COLOR,
+        "fg_color": "transparent",
+        "hover_color": POPUP_ACTION_HOVER_COLOR,
         "text_color": CONTENT_COLOR,
     }
 
@@ -1568,6 +1782,18 @@ def test_standard_result_action_active_styles_are_semantic() -> None:
         "hover_color": ACTION_HOVER_COLOR,
         "text_color": CONTENT_COLOR,
     }
+
+
+def test_regenerate_action_is_an_overflow_control_with_ctrl_r_tooltip() -> None:
+    regenerate = next(
+        spec for spec in STANDARD_RESULT_ACTIONS if spec.slot_id == "regenerate"
+    )
+
+    assert regenerate.icon == "↻"
+    assert regenerate.tooltip == "Regenerate result (Ctrl+R)"
+    assert 'overflow=spec.slot_id in {"paste", "archive", "regenerate", "refine"}' in inspect.getsource(
+        StandardResultActions.__init__
+    )
 
 
 def test_popup_render_is_the_content_free_field_group_projection_seam() -> None:
@@ -1596,16 +1822,17 @@ def test_popup_render_is_the_content_free_field_group_projection_seam() -> None:
     surface.clipboard_choice_button = type("ChoiceButton", (), {"grid_remove": lambda self: None})()
     surface._feedback_submit = lambda *_args: None
     surface.set_pinned_state = lambda value: events.append(("pinned", value))
-    surface.set_title = lambda value: events.append(("title", value))
-    surface.set_source_preview = lambda value: events.append(("source", value))
-    surface.set_model = lambda value: events.append(("model", value))
-    surface.set_back_available = lambda value: events.append(("back", value))
-    surface.configure_action_contract = lambda value, source: events.append(("contract", value, source))
-    surface.set_available_actions = lambda value: events.append(("actions", value))
-    surface.set_speaker_active = lambda value: events.append(("speaking", value))
-    surface.show_action_guidance_hint = lambda: events.append("guidance")
-    surface.configure_feedback = lambda value, state, message, callback: events.append(("feedback", value, state, message, callback is not None))
-    surface.hide_feedback = lambda: events.append("feedback:hidden")
+    surface._set_title = lambda value: events.append(("title", value))
+    surface._set_source_preview = lambda value: events.append(("source", value))
+    surface._set_model = lambda value: events.append(("model", value))
+    surface._set_back_available = lambda value: events.append(("back", value))
+    surface._configure_action_contract = lambda value, source: events.append(("contract", value, source))
+    surface._set_available_actions = lambda value: events.append(("actions", value))
+    surface._set_speaker_active = lambda value: events.append(("speaking", value))
+    surface._show_action_guidance_hint = lambda: events.append("guidance")
+    surface._hide_action_guidance_hint = lambda: events.append("guidance:hidden")
+    surface._configure_feedback = lambda value, state, message, callback: events.append(("feedback", value, state, message, callback is not None))
+    surface._hide_feedback = lambda: events.append("feedback:hidden")
 
     surface.render(model)
     surface.render(model)
@@ -1633,6 +1860,9 @@ def test_baseline_action_refresh_cannot_override_popup_control_operation_gate() 
             if "state" in kwargs:
                 self.state = kwargs["state"]
 
+        def cget(self, _name):
+            return self.state
+
     class Surface:
         def __init__(self) -> None:
             self.dialog = type("Dialog", (), {"lifecycle": object()})()
@@ -1653,6 +1883,36 @@ def test_baseline_action_refresh_cannot_override_popup_control_operation_gate() 
     actions.set_enabled("copy", True)
     assert actions._buttons["copy"].state == "normal"
     assert actions._buttons["archive"].state == "disabled"
+
+
+def test_binding_action_callbacks_does_not_enable_them_before_availability_projection() -> None:
+    class Button:
+        def __init__(self, state):
+            self.state = state
+            self.state_updates = []
+
+        def cget(self, name):
+            assert name == "state"
+            return self.state
+
+        def configure(self, **kwargs):
+            if "state" in kwargs:
+                self.state = kwargs["state"]
+                self.state_updates.append(self.state)
+
+    class Surface:
+        dialog = type("Dialog", (), {"lifecycle": object()})()
+
+        def add_action_slot(self, *_args, state="normal", **_kwargs):
+            return Button(state)
+
+    actions = StandardResultActions(Surface())
+    actions.configure(on_copy=lambda: None, enable_bound_actions=False)
+    assert actions._buttons["copy"].state == "disabled"
+    assert actions._buttons["copy"].state_updates == []
+    actions.set_available(("copy",))
+    actions.set_available(("copy",))
+    assert actions._buttons["copy"].state_updates == ["normal"]
 
 
 def test_repeated_action_pulse_restarts_feedback_timer() -> None:
@@ -1699,7 +1959,7 @@ def test_copy_and_archive_feedback_use_green_check_icon() -> None:
     for spec in (copy, archive):
         style = StandardResultActions.style_for(spec, True)
         assert style["text"] == CHECK_ICON
-        assert style["fg_color"] == "#00B04F"
+        assert style["fg_color"] == POPUP_ACTION_SUCCESS_COLOR
 
 
 def test_pin_icons_use_stable_icon_font_glyphs() -> None:
@@ -1811,8 +2071,8 @@ def test_source_preview_stays_on_one_line_and_ellipsizes_over_limit() -> None:
     preview = ellipsize_source_preview(text)
     assert len(preview) == SOURCE_PREVIEW_MAX_CHARS
     assert preview.endswith("...")
-    source = inspect.getsource(BaseResultSurface._build)
-    assert "wraplength=0" in source
+    assert "wraplength=0" in inspect.getsource(BaseResultSurface._build_content)
+    source = inspect.getsource(BaseResultSurface._build_footer)
     assert 'self.footer.grid(row=5, column=0, sticky="ew"' in source
     assert 'self.paste_target_label.grid(row=0, column=0, sticky="w")' in source
     assert 'self.model_label.grid(row=0, column=1, sticky="e"' in source
@@ -1842,7 +2102,7 @@ def test_action_contract_tooltip_explains_ai_scope_and_feedback_entry_points() -
     assert text == (
         "AI 幫你\n縮短內容\n\n"
         "AI 不做什麼\n不替你改變原本的立場與語氣\n\n"
-        "若結果不符合預期，可按右上角 ⓘ 或 Ctrl + R 回饋。"
+        "若結果不符合預期，可按右上角 ⓘ 回饋。"
     )
 
 

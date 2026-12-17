@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from ClipAI.app.language_pack_loader import (
     ActionLanguagePackLoader,
     LanguagePackRegistryEntry,
@@ -7,8 +11,13 @@ from ClipAI.app.language_pack_loader import (
     validate_official_language_packs,
 )
 from ClipAI.app.config_loader import load_config_bundle
-from ClipAI.core.models import ActionDefinition, EntryActionRef
+from ClipAI.core.models import ActionDefinition, EntryActionRef, WorkflowStep
+from ClipAI.services.follow_up_continuation import FollowUpContinuation
+from ClipAI.services.prompt_builder import PromptBuilder
 from ClipAI.services.entry_panel import EntryPanelCoordinator
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load(pack_id: str):
@@ -52,9 +61,9 @@ def test_japanese_candidate_compiles_as_one_complete_pack() -> None:
     assert pack.descriptor.identity.pack_id == "ja-JP"
     assert pack.descriptor.identity.locale == "ja-JP"
     assert pack.descriptor.display_name == "日本語"
-    assert len(pack.action_definitions) == 27
-    assert len(pack.output_profiles) == 10
-    assert len(pack.entry_panel_candidates) == 27
+    assert len(pack.action_definitions) == 37
+    assert len(pack.output_profiles) == 12
+    assert len(pack.entry_panel_candidates) == 37
     assert pack.entry_panel_candidates[0].label == "繁体字中国語に翻訳"
 
 
@@ -69,6 +78,12 @@ def test_official_registry_releases_both_complete_packs_in_product_order() -> No
         "繁體中文",
         "日本語",
     )
+
+
+def test_content_addressed_language_pack_resources_checkout_with_stable_line_endings() -> None:
+    attributes = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
+
+    assert "config/language_packs/*/*.yaml text eol=lf" in attributes.splitlines()
 
 
 def test_japanese_pack_preserves_fixed_output_language_semantics() -> None:
@@ -135,7 +150,7 @@ def test_language_pack_content_changes_action_version_identity() -> None:
     assert traditional_chinese.version_context != japanese.version_context
 
 
-def test_japanese_pack_projects_entry_panel_recents_scenes_and_search() -> None:
+def test_japanese_pack_projects_entry_panel_recents_and_full_category_lists() -> None:
     bundle = load_config_bundle(action_language_pack=_load("ja-JP"))
     panel = EntryPanelCoordinator(bundle.entry_panel)
 
@@ -145,11 +160,98 @@ def test_japanese_pack_projects_entry_panel_recents_scenes_and_search() -> None:
     )
     assert root.options[0].label == "内容を短くする"
 
-    scene = panel.select_digit("5").snapshot
+    scene = panel.select_digit("6").snapshot
     assert scene.options[0].label == "ピラミッドで立場を整理"
 
-    panel.open_more()
-    search = panel.set_search("概念")
-    assert tuple(option.action.action_id for option in search.options) == (
-        "name_concept_carefully",
+    concept = next(option for option in scene.options if option.action == EntryActionRef("name_concept_carefully", "short"))
+    assert concept.label == "概念を探す・用語を解説する"
+    assert concept.slot is None
+
+
+@pytest.mark.parametrize(
+    ("locale", "prompt_markers", "continued", "boundary"),
+    (
+        ("zh-TW", ("只問一個", "引用一小段原文", "不硬湊問題", "最多兩句"), "不重複首輪提問", "承諾"),
+        ("ja-JP", ("問いを一つだけ", "短く引用", "無理に質問しない", "二文以内"), "最初の問いを繰り返さず", "約束"),
+    ),
+)
+def test_reflective_question_keeps_notes_and_optional_answer_separate(
+    locale, prompt_markers, continued, boundary,
+):
+    bundle = load_config_bundle(action_language_pack=_load(locale))
+    action = bundle.actions.resolve("reflective_question", "short")
+    assert action.feedback_contract is not None
+    assert boundary in action.feedback_contract.ai_does_not_label
+    assert bundle.shortcuts.definition(action.id).hotkey == "ctrl+alt+9"
+    notes = "導入工具後，交付時間縮短 20%。同期團隊增加兩人。"
+    question = "人數不變時，交付時間也會縮短嗎？"
+    answer = "目前沒有這組資料。"
+    builder = PromptBuilder(bundle.app.system_prompt, bundle.output_profiles)
+    initial = builder.build(action, notes, model="fake", default_temperature=0.2)
+    assert all(marker in initial.messages[1].content for marker in prompt_markers)
+    assert initial.messages[1].content.count(notes) == 1
+    step = WorkflowStep(
+        step_id="s1", action_id=action.id, title=action.name,
+        input_text=notes, result_text=question, output_profile=action.output_profile,
     )
+    follow = builder.build_follow_up(
+        FollowUpContinuation.for_action(action, answer, history=(step,)),
+        model="fake", default_temperature=0.2,
+    )
+    assert continued in follow.messages[0].content
+    assert follow.messages[:2] == initial.messages
+    assert [(m.role, m.content) for m in follow.messages[2:]] == [
+        ("assistant", question), ("user", answer),
+    ]
+
+
+def test_article_prompt_and_local_source_locator_share_the_official_profile() -> None:
+    from ClipAI.services.prompt_builder import PromptBuilder
+    from ClipAI.services.result_processor import ResultProcessor
+
+    source = "導入工具後，交付時間縮短 20%。同期團隊增加兩人。"
+    for locale, prefix, caution, comparison in (
+        ("zh-TW", "原文定位：", "不把時間先後、相關性或同期變化當成因果", "還缺哪項比較"),
+        ("ja-JP", "原文の位置：", "因果関係を断定しない", "不足する比較"),
+    ):
+        bundle = load_config_bundle(action_language_pack=_load(locale))
+        action = bundle.actions.resolve("article_structure", "short")
+        assert not action.stream
+        request = PromptBuilder(output_profiles=bundle.output_profiles).build(
+            action, source, model="fake", default_temperature=0.2,
+        )
+        assert prefix in request.messages[0].content
+        assert caution in request.messages[0].content
+        assert comparison in request.messages[1].content
+        assert source in request.messages[1].content
+        result = ResultProcessor(bundle.output_profiles).process(
+            f"20%\n{prefix}同期團隊增加兩人。", action.output_profile, source_text=source,
+        )
+        assert result.text.endswith(f"{prefix}L1 · 同期團隊增加兩人。")
+
+
+def test_rewrite_copy_uses_localized_boundaries_and_keeps_commitment_check_separate():
+    from ClipAI.services.result_processor import ResultProcessor
+
+    for locale, label in (("zh-TW", "口吻核對："), ("ja-JP", "語調の確認：")):
+        bundle = load_config_bundle(action_language_pack=_load(locale))
+        action = bundle.actions.resolve("english_companion", "long")
+        instructions = action.system_prompt + action.prompt
+        checks = ("possibilities", "deadline", "prerequisite") if locale == "zh-TW" else ("可能性", "期限", "前提条件")
+        assert label in instructions and all(word in instructions for word in checks)
+        first, second, third = bundle.output_profiles.get(action.output_profile).required_markers
+        body = "Hi Sam,\n\nI might finish by Friday if the data arrives tomorrow.\nThanks!"
+        review = f"{label}might → might"
+        answer = f"{first}\n\n{body}\n\n{second}\n{review}\n\n{third}\n- might"
+        processor = ResultProcessor(bundle.output_profiles)
+        result = processor.process(answer, action.output_profile)
+        assert result.document.rewrite_text == body
+        assert review in result.text and result.document.fallback_text == result.text
+        assert processor.process(answer, "plain_text").document.rewrite_text is None
+        for invalid in (answer.replace(second, ""), answer.replace(second, "### Notes"),
+                        answer.replace(body, ""), answer + "\n" + first,
+                        answer.replace(body, "I ~~will~~ might finish by Friday."),
+                        answer.replace(body, "## Extra"), answer.replace(first, "Intro\n" + first)):
+            fallback = processor.process(invalid, action.output_profile)
+            assert fallback.document.rewrite_text is None
+            assert review in fallback.text

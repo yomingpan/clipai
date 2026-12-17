@@ -23,6 +23,7 @@ class _Reader:
 class _Speech:
     def __init__(self) -> None:
         self.texts: list[str] = []
+        self.rates: list[str | None] = []
 
     def speak(self, request) -> None:
         try:
@@ -32,6 +33,7 @@ class _Speech:
         else:
             raise AssertionError("blocking speech ran on the provider asyncio loop")
         self.texts.append(request.text)
+        self.rates.append(request.rate_override)
 
     def stop(self) -> None:
         pass
@@ -130,3 +132,23 @@ def test_cancelling_provider_work_stops_generated_speech() -> None:
         asyncio.run(exercise())
     finally:
         supervisor.shutdown()
+
+
+def test_headless_english_learning_uses_learning_rate_without_changing_spoken_content() -> None:
+    from ClipAI.core.models import ProcessedResult
+    from ClipAI.services.result_router import ResultRouter
+
+    speech = _Speech()
+    coordinator = SpeechCoordinator(
+        clipboard=_Reader(), selection_reader=_Reader(), speech=speech,
+        voice_selector=SpeechVoiceSelector("en-GB-TestVoice"),
+        speech_rate=lambda: "+25%", learning_rate=lambda: "-25%",
+    )
+    router = ResultRouter(SupervisedSpeechResultSink(coordinator, _RecordingSupervisor()))
+    text = "apple\n蘋果\nAn apple fell."
+    for profile in ("plain_text", "english_learning_compact"):
+        asyncio.run(router.route("speech", ProcessedResult(text, profile), popup_sink=lambda _: None))
+
+    assert speech.texts[:len(speech.texts) // 2] == speech.texts[len(speech.texts) // 2:]
+    assert speech.rates and set(speech.rates[:len(speech.rates) // 2]) == {"+25%"}
+    assert set(speech.rates[len(speech.rates) // 2:]) == {"-25%"}

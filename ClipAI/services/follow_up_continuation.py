@@ -98,6 +98,13 @@ class FollowUpContinuation:
         return "workflow_result"
 
     @property
+    def action_source_text(self) -> str:
+        """Use the same frozen root as the first user message, never the question."""
+        if isinstance(self._root, _ActionResultRoot):
+            return self._root.history[0].input_text
+        return ""
+
+    @property
     def parent_step_id(self) -> str | None:
         return self._root.history[-1].step_id if self._root.history else None
 

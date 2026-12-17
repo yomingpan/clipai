@@ -60,6 +60,26 @@ chosen by runtime policy; toolkit focus only reports activation candidates.
 
 Action execution 產生 `ProcessedResult`，再由 typed `ResultRoute` 決定 visible Workflow 或 speech destination。Visible route 投影到既有 Workflow surface；speech route 使用 headless Workflow 執行，完成後立即釋放 membership。Provider 不呼叫 UI/TTS；UI 不呼叫 provider。
 
+Entry Panel 明確選取 `popup_and_speech` Action，或直接按下該 Action 的快捷鍵時，
+預設授權同一 invocation 顯示與朗讀。「用英文說出來」預設使用 `Ctrl+Alt+Z`。
+Workflow 接受結果後，`SpeakAcceptedResult` 以 Workflow ID、accepted step ID 與自動朗讀授權代次交給
+output runtime。只有該 step 仍是目前顯示的完成結果，且朗讀資源可用時，才能建立獨立的
+speech operation，沿用 Popup 的停止及 media lane。畫面投影、追問和重新產生不授權朗讀。
+English Companion 短按結果使用 `english_learning_compact`，依序朗讀第一個非空行的
+英文詞語及第三個非空行的英文例句。未選取文字時，Popup 的朗讀按鈕使用同一順序。
+每段播放失敗可重試一次，整次朗讀共用同一個 operation identity。取消後停止重試與後續播放。
+
+### Tray · Pause Automatic Read-Aloud
+
+有朗讀服務時，Tray 提供「Pause Automatic Read-Aloud」。每次啟動預設不勾選，設定只在本次執行有效。
+Tray 送出 SetAutomaticSpeechPaused，等待回覆時暫停接受點擊，勾選狀態依 SpeechCoordinator 回覆更新。
+SpeechCoordinator 擁有暫停狀態與授權代次。勾選時使先前的授權失效，並只取消仍在播放或排隊的
+自動朗讀操作。調速後仍沿用原本的自動或手動來源。Popup 按鈕、Ctrl+Q、明確朗讀快捷鍵
+與語音序列仍可使用。
+
+只有啟用自動朗讀時開始的 popup_and_speech 才取得代次。暫停不改變原輸入來源檢查或
+Popup 結果。重新開啟只對之後的請求生效，先前等待中、暫停期間開始或已顯示的結果一律不補播。
+
 ## Shortcut Sequence Seam
 
 Platform 輸出 ordered `ShortcutInputEvent` lifecycle。Runtime 原樣 enqueue，

@@ -29,6 +29,9 @@ PasteFailureReason = Literal[
 ]
 
 
+InlineRefinementFailureReason = Literal["timed_out", "unavailable", "cancelled", "failed"]
+
+
 PASTE_FAILURE_MESSAGES: dict[PasteFailureReason, str] = {
     "no_target_observed": "尚未觀測到可貼上的目標視窗。請先點選要貼入的視窗，再回到 ClipAI。",
     "target_gone": "原本的貼上目標已關閉或失效。",
@@ -106,6 +109,22 @@ class ProviderResponseError(ProviderError):
 
 class CancelledError(ClipAIError):
     code = "operation.cancelled"
+
+
+SpeechUnavailableReason = Literal["rate_limited", "network", "no_audio", "failed"]
+
+
+class SpeechUnavailableError(ClipAIError):
+    code = "speech.unavailable"
+
+    def __init__(self, reason: SpeechUnavailableReason) -> None:
+        super().__init__({
+            "rate_limited": "朗讀服務目前忙碌，請稍後再試。",
+            "network": "無法連線到朗讀服務，請檢查網路後再試。",
+            "no_audio": "朗讀服務未回傳音訊，請重試。",
+            "failed": "朗讀失敗，請重試。",
+        }[reason])
+        self.reason = reason
 
 
 class PasteFailure(ClipAIError):
