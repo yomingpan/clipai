@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from ClipAI.core.managed_install import CurrentManifestInvalid
 from ClipAI.core.managed_update import LaunchAttemptId, TransactionId
 from ClipAI.core.update_artifacts import StartupHealthArtifact
-from ClipAI.core.update_ports import ManagedApplicationLifecycle, ManagedInstallReader
+from ClipAI.core.update_ports import ManagedApplicationLifecycle, ManagedLaunchInstall
 from ClipAI.services.managed_startup_policy import MANAGED_STARTUP_HEALTH_TIMEOUT_SEC
 
 
@@ -14,7 +15,7 @@ class ManagedCurrentLaunchCoordinator:
     def __init__(
         self,
         *,
-        install: ManagedInstallReader,
+        install: ManagedLaunchInstall,
         lifecycle: ManagedApplicationLifecycle,
         transaction_id_factory: Callable[[], TransactionId],
         launch_attempt_factory: Callable[[], LaunchAttemptId],
@@ -29,7 +30,11 @@ class ManagedCurrentLaunchCoordinator:
         self._health_timeout_sec = health_timeout_sec
 
     def execute(self) -> StartupHealthArtifact:
-        current = self._install.prove_current_install()
+        try:
+            current = self._install.prove_current_install()
+        except CurrentManifestInvalid as failure:
+            self._install.repair_current_manifest(failure.state)
+            current = self._install.prove_current_install()
         launch = self._lifecycle.launch(
             version_root=current.root,
             transaction_id=self._transaction_id_factory(),

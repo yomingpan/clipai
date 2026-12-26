@@ -41,6 +41,7 @@ from ClipAI.platform.managed_update_lifecycle import SubprocessManagedApplicatio
 from ClipAI.platform.update_artifacts import ManagedUpdateArtifactStore
 from ClipAI.platform.update_journal import JsonUpdateTransactionJournal
 from ClipAI.platform.update_signature import Ed25519ManifestVerifier
+from ClipAI.services.managed_current_launch import ManagedCurrentLaunchCoordinator
 from ClipAI.services.managed_update_coordinator import ManagedUpdateCoordinator
 from ClipAI.services.update_transaction import ManagedUpdateTransaction
 
@@ -596,13 +597,17 @@ def test_real_managed_bundle_builds_offline_and_launches_identity_bound_health(t
         now=lambda: "2026-09-13T00:00:00+00:00",
         start_process=start_process,
     )
-    launch = lifecycle.launch(
-        version_root=installed.root,
-        transaction_id=transaction_id("bundle-launch"),
-        launch_attempt_id=launch_attempt_id("bundle-attempt"),
-        expected_version="2.0",
-    )
-    health = lifecycle.await_health(launch, timeout_sec=20)
+    manifest = installed.root / "install-manifest.json"
+    original = manifest.read_bytes()
+    manifest.write_bytes(b"corrupt")
+    health = ManagedCurrentLaunchCoordinator(
+        install=layout,
+        lifecycle=lifecycle,
+        transaction_id_factory=lambda: transaction_id("bundle-launch"),
+        launch_attempt_factory=lambda: launch_attempt_id("bundle-attempt"),
+        health_timeout_sec=20,
+    ).execute()
+    assert manifest.read_bytes() == original
     stdout, stderr = processes[0].communicate(timeout=5)
 
     assert processes[0].returncode == 0, (stdout, stderr)

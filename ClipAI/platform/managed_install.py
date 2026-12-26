@@ -5,16 +5,19 @@ from email.policy import compat32
 import os
 from pathlib import Path, PurePosixPath
 import re
+import tempfile
 from dataclasses import dataclass
 from typing import Protocol
 
 from packaging.version import InvalidVersion, Version
 
-from ClipAI.core.managed_install import ManagedInstallMarker, ManagedInstallState, ManagedUpdateClientIdentity
+from ClipAI.core.managed_install import CurrentManifestInvalid, ManagedInstallMarker, ManagedInstallState, ManagedUpdateClientIdentity
+from ClipAI.core.update_bundle import InstallManifest
 from ClipAI.core.managed_update import CommitReceipt, FailureCode, ManagedUpdateFailure
 from ClipAI.core.update_artifacts import UpdateRequestArtifact
 from ClipAI.core.update_ports import CandidateEnvironment
 from ClipAI.platform.managed_update_fs import (
+    atomic_write_bytes,
     atomic_write_json,
     canonical_path,
     native_path,
@@ -23,7 +26,9 @@ from ClipAI.platform.managed_update_fs import (
     regular_file_inventory,
     require_contained,
 )
-from ClipAI.platform.update_bundle import parse_install_manifest
+from ClipAI.platform.managed_update_mutex import admit_installation
+from ClipAI.platform.managed_update_recovery import find_incomplete_update
+from ClipAI.platform.update_bundle import parse_install_manifest, verify_installed_inventory
 
 
 MARKER_KIND = "clipai-managed-install-v1"
@@ -41,6 +46,10 @@ _IDENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 class DocumentVerifier(Protocol):
     def verify(self, manifest_path: str | Path, signature_path: str | Path, *, key_id: str) -> None: ...
+
+
+class _ManifestError(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -77,11 +86,68 @@ class ManagedInstallLayout:
 
     def prove_current_install(self) -> CandidateEnvironment:
         try:
-            return self._current_install_evidence()[2]
+            _, state = self._current_identity()
+            try:
+                return self._prove_version(state.current_version)
+            except _ManifestError as exc:
+                raise CurrentManifestInvalid(state) from exc
         except ManagedUpdateFailure:
             raise
         except Exception as exc:
             raise ManagedUpdateFailure(FailureCode.IDENTITY_INELIGIBLE, "managed install selfcheck failed") from exc
+
+    def repair_current_manifest(self, expected: ManagedInstallState) -> None:
+        admission = admit_installation(self.install_root)
+        try:
+            _, state = self._current_identity()
+            if state != expected or find_incomplete_update(self.shared_root) is not None:
+                raise ManagedUpdateFailure(FailureCode.UPDATE_INTERRUPTED, "安裝狀態已變更，請重新啟動 ClipAI。")
+            version = state.current_version
+            root = self.install_root / "versions" / version
+            if canonical_path(root) != root or native_path(root / ".git").exists():
+                raise ValueError("invalid managed version root")
+            for name in (".venv", "install-manifest.json", "install-manifest.json.sig"):
+                if canonical_path(root / name) != root / name:
+                    raise ValueError("redirected repair destination")
+            try:
+                self._prove_version(version)
+                return  # Another launcher already restored it.
+            except _ManifestError:
+                pass
+            if self._prove_distribution(root) != version:
+                raise ValueError("installed distribution version does not match")
+            self._restore_signed_pair(root, version)
+        except ManagedUpdateFailure:
+            raise
+        except Exception as exc:
+            raise ManagedUpdateFailure(
+                FailureCode.SIGNATURE_INVALID,
+                "無法安全修復 install-manifest.json。請使用官方安裝程式重新安裝 ClipAI。",
+            ) from exc
+        finally:
+            admission.close()
+
+    def _restore_signed_pair(self, root: Path, version: str) -> None:
+        # Snapshot the untrusted copies. Publish only the bytes verified in isolation.
+        with tempfile.TemporaryDirectory(prefix="clipai-repair-") as directory:
+            staging = Path(directory)
+            for source in (root / ".venv" / "clipai-recovery", self.install_root / "launcher"):
+                try:
+                    if any(canonical_path(source / name) != source / name
+                           for name in ("install-manifest.json", "install-manifest.json.sig")):
+                        continue
+                    document = read_bytes(source / "install-manifest.json", maximum_size=4 * 1024 * 1024)
+                    signature = read_bytes(source / "install-manifest.json.sig", maximum_size=16384)
+                    atomic_write_bytes(staging / "install-manifest.json", document)
+                    atomic_write_bytes(staging / "install-manifest.json.sig", signature)
+                    manifest = self._signed_manifest(staging, version)
+                    verify_installed_inventory(root, manifest)
+                except (OSError, ValueError):
+                    continue
+                atomic_write_bytes(root / "install-manifest.json.sig", signature)
+                atomic_write_bytes(root / "install-manifest.json", document)
+                return
+        raise ValueError("no matching signed manifest and inventory")
 
     def prove_update_client(
         self,
@@ -219,10 +285,14 @@ class ManagedInstallLayout:
     def _current_install_evidence(
         self,
     ) -> tuple[ManagedInstallMarker, ManagedInstallState, CandidateEnvironment]:
+        marker, state = self._current_identity()
+        return marker, state, self._prove_version(state.current_version)
+
+    def _current_identity(self) -> tuple[ManagedInstallMarker, ManagedInstallState]:
         marker = _parse_marker(read_json(self._marker_path))
         state = self.read_state()
         self._assert_layout_identity(marker, state)
-        return marker, state, self._prove_version(state.current_version)
+        return marker, state
 
     def _assert_layout_identity(
         self,
@@ -246,15 +316,7 @@ class ManagedInstallLayout:
         if not native_path(expected_python).is_file():
             raise ValueError("managed environment Python is missing")
 
-        manifest_path = current_root / "install-manifest.json"
-        manifest = parse_install_manifest(read_json(manifest_path))
-        if manifest.app_version != version:
-            raise ValueError("installed manifest identity does not match")
-        self._manifest_verifier.verify(
-            manifest_path,
-            manifest_path.with_suffix(".json.sig"),
-            key_id=manifest.key_id,
-        )
+        manifest = self._signed_manifest(current_root, version)
         entrypoint = current_root.joinpath(*PurePosixPath(manifest.entrypoint).parts)
         if not native_path(entrypoint).is_file():
             raise ValueError("managed entrypoint is missing")
@@ -266,6 +328,17 @@ class ManagedInstallLayout:
             entrypoint=entrypoint,
             version=version,
         )
+
+    def _signed_manifest(self, root: Path, version: str) -> InstallManifest:
+        path = root / "install-manifest.json"
+        try:
+            manifest = parse_install_manifest(read_json(path))
+            if manifest.app_version != version:
+                raise ValueError("installed manifest identity does not match")
+            self._manifest_verifier.verify(path, path.with_suffix(".json.sig"), key_id=manifest.key_id)
+            return manifest
+        except (OSError, ValueError) as exc:
+            raise _ManifestError("invalid signed install manifest") from exc
 
     def _prove_distribution(self, current_root: Path) -> str:
         """Prove metadata and non-editable admission from one full inventory."""

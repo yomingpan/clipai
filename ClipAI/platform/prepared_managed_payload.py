@@ -6,7 +6,7 @@ from ClipAI.core.managed_update import TransactionId
 from ClipAI.core.update_bundle import VerifiedManagedBundle
 from ClipAI.core.update_ports import CandidateBuildRequest, CandidateEnvironment, CandidateEnvironmentBuilder
 from ClipAI.platform.candidate_environment import validate_candidate_environment
-from ClipAI.platform.managed_update_fs import copy_regular_tree
+from ClipAI.platform.managed_update_fs import copy_file_atomically, copy_regular_tree
 from ClipAI.platform.update_bundle import verify_bundle_inventory
 
 
@@ -35,4 +35,10 @@ class PreparedManagedPayloadMaterializer:
         )
         candidate = self._candidate_builder.build(request)
         validate_candidate_environment(candidate, request)
+        # Keep the original signed bytes with this version, independent of staging cleanup.
+        for name, limit in (("install-manifest.json", 4 * 1024 * 1024), ("install-manifest.json.sig", 16384)):
+            copy_file_atomically(
+                verified.staging_root / name, target_root / ".venv" / "clipai-recovery" / name,
+                maximum_size=limit,
+            )
         return candidate

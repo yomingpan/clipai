@@ -18,7 +18,7 @@ from ClipAI.app.managed_update_dispatcher import dispatch_managed_update
 from ClipAI.app.managed_update_host import ManagedUpdateHostExecutor
 from ClipAI.app.managed_update_launch import ManagedLaunchExecutor
 from ClipAI.app.managed_update_composition import ManagedUpdateRuntimeConfiguration
-from ClipAI.core.errors import ConfigError
+from ClipAI.core.errors import ActionLanguagePackError, ConfigError
 from ClipAI.core.managed_update import launch_attempt_id, transaction_id
 from ClipAI.core.managed_update_commands import (
     HostManagedCommand,
@@ -179,6 +179,22 @@ def _run_application(paths, *, instance_gate=None, on_started=None, managed_upda
             runtime.run_forever()
         else:
             runtime.run_forever(on_started=on_started)
+    except ActionLanguagePackError as exc:
+        problem = (
+            "語言包檔案與版本清單不符。"
+            if exc.reason == "checksum_mismatch"
+            else "無法載入語言包設定。"
+        )
+        recovery = (
+            "請保留原資料夾，將同一分支的完整程式下載到新資料夾，再執行 run_clipai.bat。"
+            if managed_update is None and not getattr(sys, "frozen", False)
+            else "請使用官方安裝程式重新安裝 ClipAI。"
+        )
+        show_startup_error(
+            f"{problem}\n{recovery}\n\n"
+            f"若仍無法啟動，請回報以下資訊：\n{exc.reason}\n{exc}"
+        )
+        raise SystemExit(2) from None
     except ConfigError as exc:
         show_startup_error(str(exc))
         raise SystemExit(2) from None

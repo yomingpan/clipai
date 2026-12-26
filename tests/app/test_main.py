@@ -133,6 +133,32 @@ class CandidateBuilder:
         )
 
 
+@pytest.mark.parametrize("managed", [False, True])
+def test_language_pack_failure_shows_recovery_steps(monkeypatch, tmp_path, managed) -> None:
+    messages = []
+    config = shutil.copytree("config", tmp_path / "config")
+    (config / "language_packs" / "zh-TW" / "app.yaml").write_bytes(b"changed")
+    paths = main.build_application_paths(tmp_path, {})
+    monkeypatch.setattr(main, "show_startup_error", messages.append)
+    with pytest.raises(SystemExit) as caught:
+        main._run_application(
+            paths,
+            instance_gate=InstanceGate(Lease()),
+            managed_update=object() if managed else None,
+        )
+
+    assert caught.value.code == 2
+    assert len(messages) == 1
+    assert "zh-TW/app.yaml" in messages[0]
+    assert "checksum_mismatch" in messages[0]
+    if managed:
+        assert "重新安裝" in messages[0]
+        assert "run_clipai.bat" not in messages[0]
+    else:
+        assert "新資料夾" in messages[0]
+        assert "run_clipai.bat" in messages[0]
+
+
 def test_config_error_uses_startup_error_surface(monkeypatch) -> None:
     messages: list[str] = []
     monkeypatch.setattr(main, "load_dotenv", None)

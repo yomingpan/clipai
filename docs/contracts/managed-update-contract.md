@@ -423,6 +423,35 @@ version. Prepare copies only from the already verified staging tree, verifies
 the copied inventory again, and removes the reservation only after candidate
 executable/version proof succeeds.
 
+## Automatic repair on ordinary launch
+
+Only `ManagedCurrentLaunchCoordinator` may request one repair after a typed
+`CurrentManifestInvalid` failure. Selfcheck, update eligibility, installation
+and interrupted-update recovery retain read-only proof semantics. The stable
+launcher must contain this policy. Updating the active payload alone does
+not upgrade an older stable launcher.
+
+The payload materializer retains the original manifest and detached signature
+in `.venv/clipai-recovery/` for each prepared version. The fixed launcher's
+original pair is a second possible source for installations without that copy.
+Both sources are untrusted until verified with the stable keyring against
+the exact current version. No key is acquired from the damaged installation's
+version directory. No network fetch, re-signing or automatic downgrade occurs.
+
+Under the existing installation mutex, `ManagedInstallLayout` rechecks the
+receipt, roots, unchanged state including revision, absence of interrupted
+updates, Python and distribution identity. Repair requires a complete match
+of the installed release inventory (paths, sizes and SHA-256), rejecting
+redirects. The builder-generated virtual environment is outside the signed
+inventory and retains its existing distribution checks. Repair never rebuilds
+it or modifies shared data, transaction records or the active pointer.
+
+Only the signature and manifest may be replaced, each atomically, signature
+first. An interrupted write can be retried at next launch. Normal signed proof
+must pass again before process creation, followed by identity-bound health.
+No matching copy or any failed proof prevents launch. Revisit this boundary
+before adding downloaded repair sources or changing launcher replacement.
+
 ## Verification matrix
 
 The authoritative P0 gate is:

@@ -7,6 +7,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import time
 import uuid
 from typing import Any
@@ -184,16 +185,27 @@ def remove_tree(path: str | Path, *, attempts: int = 5, delay_sec: float = 0.05)
             time.sleep(delay_sec)
 
 
-def regular_file_inventory(root: str | Path) -> tuple[str, ...]:
+def _inventory_error(error: OSError) -> None:
+    raise ManagedUpdateFileError("managed update inventory is incomplete") from error
+
+
+def regular_file_inventory(root: str | Path, *, reject_redirects: bool = False) -> tuple[str, ...]:
     resolved = Path(root).resolve()
     native_root = native_path(resolved)
     if not native_root.is_dir():
         raise ManagedUpdateFileError("managed update directory is missing")
     inventory: list[str] = []
-    for directory, directory_names, file_names in os.walk(native_root):
+    onerror = _inventory_error if reject_redirects else None
+    for directory, directory_names, file_names in os.walk(native_root, onerror=onerror):
         directory_names.sort()
         file_names.sort()
         current = Path(directory)
+        if reject_redirects:
+            for name in directory_names + file_names:
+                child = current / name
+                info = child.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ManagedUpdateFileError("managed update tree contains redirected path")
         for name in file_names:
             candidate = current / name
             if candidate.is_symlink() or not candidate.is_file():

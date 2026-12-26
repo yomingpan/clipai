@@ -1,5 +1,9 @@
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
+
+from ClipAI.core.managed_install import CurrentManifestInvalid, ManagedInstallState
 from ClipAI.core.managed_update import launch_attempt_id, transaction_id
 from ClipAI.core.update_artifacts import LaunchReceiptArtifact, StartupHealthArtifact
 from ClipAI.core.update_ports import CandidateEnvironment
@@ -67,3 +71,21 @@ def test_stable_launcher_resolves_current_and_requires_matching_health(tmp_path:
     }]
     assert lifecycle.health == [(lifecycle.health[0][0], 20.0)]
     assert health.healthy is True
+
+
+def test_failed_reproof_never_retries_or_starts_a_process():
+    state = ManagedInstallState("install-1", 3, "2.0", "1.0")
+    layout = Mock()
+    layout.prove_current_install.side_effect = CurrentManifestInvalid(state)
+    lifecycle = Mock()
+    coordinator = ManagedCurrentLaunchCoordinator(
+        install=layout,
+        lifecycle=lifecycle,
+        transaction_id_factory=lambda: transaction_id("startup-1"),
+        launch_attempt_factory=lambda: launch_attempt_id("attempt-1"),
+    )
+    with pytest.raises(CurrentManifestInvalid):
+        coordinator.execute()
+    layout.repair_current_manifest.assert_called_once_with(state)
+    assert layout.prove_current_install.call_count == 2
+    lifecycle.launch.assert_not_called()

@@ -264,11 +264,17 @@ def _read_verified_resource(
         "resource_path_invalid",
     )
     raw = _read_bytes(path, reason="pack_missing")
-    if hashlib.sha256(raw).hexdigest() != reference.sha256:
+    checksum = hashlib.sha256(raw).hexdigest()
+    if checksum != reference.sha256 and b"\r\n" in raw:
+        # Git may retain unchanged CRLF files when a branch switches to eol=lf.
+        # Parse only the exact bytes that passed verification.
+        raw = raw.replace(b"\r\n", b"\n")
+        checksum = hashlib.sha256(raw).hexdigest()
+    if checksum != reference.sha256:
         _fail(
             "checksum_mismatch",
             f"manifest.resources.{name}.sha256",
-            "resource checksum does not match manifest",
+            f"{pack_root.name}/{reference.path}: resource checksum does not match manifest",
         )
     return _decode_yaml(raw, str(path), "inventory_mismatch")
 

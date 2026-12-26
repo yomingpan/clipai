@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from ClipAI.core.managed_install import ManagedInstallState
 from ClipAI.core.managed_update import CommitReceipt, LaunchAttemptId, TransactionId, TransactionSnapshot
 from ClipAI.core.update_artifacts import HandoffReadyArtifact, LaunchReceiptArtifact, StartupHealthArtifact, UpdateRequestArtifact
 from ClipAI.core.update_catalog import ManagedUpdateRelease
@@ -64,6 +65,10 @@ class ManagedUpdateHandoff(Protocol):
 
 class ManagedInstallReader(Protocol):
     def prove_current_install(self) -> CandidateEnvironment: ...
+
+
+class ManagedLaunchInstall(ManagedInstallReader, Protocol):
+    def repair_current_manifest(self, expected: ManagedInstallState) -> None: ...
 
 
 class ManagedUpdateRecoveryBackend(Protocol):

@@ -8,6 +8,7 @@ Action Language Pack 只替換 Action 使用者可見文字、prompt content 與
 - 每個 pack 的 required `entry_panel.yaml` 只擁有 canonical `action_id + press_type` 對應的 candidate `label/description`。Category 與周邊 UI chrome 不屬 Action Language Pack。
 - `services/action_language_packs.py` 是 pure compiler，擁有 exact inventory、prompt variable、feedback topology、marker contract、Entry Panel candidate topology 與 deterministic provenance 的驗證規則；它不得讀 filesystem。
 - `app/language_pack_loader.py` 是 official registry、path containment、UTF-8、schema 與 checksum 的 filesystem adapter。
+- 資源先以原始 bytes 比對 manifest SHA-256。Git 切換分支可能保留舊 CRLF，只有初次不符且含 CRLF 時才在記憶體將 CRLF 轉成 LF 再比對一次。只解析通過比對的 bytes，不覆寫檔案或重算 manifest。其他差異仍依原規則處理。啟動失敗時顯示原因與復原步驟。安裝版的簽章與檔案驗證不套用此規則。
 - `app/language_pack_bootstrap.py` 是 process-start resolve owner。Default pack 無效時 fail closed；非 default pack 無效時 omit；selected pack 無效時完整回退 default，且不得混用兩包資源或改寫 persisted selection。
 - `services/action_language_selection.py` 是 restart-only selection lifecycle 與 operation identity 的唯一 owner。`platform/action_language_selection.py` 只原子保存下一次啟動的 pack ID。
 - `WorkflowController` 使用已編譯 catalog 並保存 provenance，但不選 pack、不解析 locale，也不重建 prompt。

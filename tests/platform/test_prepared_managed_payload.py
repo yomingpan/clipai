@@ -50,6 +50,8 @@ def _verified(tmp_path: Path) -> VerifiedManagedBundle:
         sha256(files["requirements.lock"]).hexdigest(), tuple(inventory),
         "clipai.managed-update.manifest.v1", "release-key",
     )
+    (staging / "install-manifest.json").write_bytes(b"fixture manifest")
+    (staging / "install-manifest.json.sig").write_bytes(b"fixture signature")
     return VerifiedManagedBundle(staging, manifest)
 
 
@@ -68,6 +70,8 @@ def test_materializer_copies_verified_content_and_derives_build_identity(tmp_pat
 
     assert candidate == CandidateEnvironment(target, target / ".venv" / "Scripts" / "python.exe", target / "payload" / "main.py", "2.0")
     assert candidate.entrypoint.read_bytes() == b"print('ready')\n"
+    for name in ("install-manifest.json", "install-manifest.json.sig"):
+        assert (target / ".venv/clipai-recovery" / name).read_bytes() == (verified.staging_root / name).read_bytes()
     assert len(builder.requests) == 1
     assert builder.requests[0].transaction_id == transaction_id("tx-1")
     assert builder.requests[0].base_python == base_python

@@ -65,9 +65,19 @@ def parse_install_manifest(payload: object) -> InstallManifest:
 
 def verify_bundle_inventory(root: str | Path, manifest: InstallManifest) -> None:
     bundle_root = Path(root)
+    _verify_inventory(bundle_root, manifest, regular_file_inventory(bundle_root))
+
+
+def verify_installed_inventory(root: Path, manifest: InstallManifest) -> None:
+    # The offline builder creates the virtual environment after bundle admission.
+    files = regular_file_inventory(root, reject_redirects=True)
+    _verify_inventory(root, manifest, tuple(name for name in files if not name.startswith(".venv/")))
+
+
+def _verify_inventory(bundle_root: Path, manifest: InstallManifest, files: tuple[str, ...]) -> None:
     expected = {item.path: item for item in manifest.files}
     ignored = {"install-manifest.json", "install-manifest.json.sig"}
-    actual = set(regular_file_inventory(bundle_root)) - ignored
+    actual = set(files) - ignored
     if actual != set(expected):
         raise BundleValidationError("bundle inventory does not match manifest")
     for relative, item in expected.items():
