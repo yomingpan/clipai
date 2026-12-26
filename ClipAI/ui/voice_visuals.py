@@ -39,7 +39,8 @@ SHELL_OUTLINE = "#737977"
 BUTTON_RIM = "#4B5050"
 REFINE_ACTIVE = "#414447"
 REFINE_LIGHT = "#D1C9E7"
-REFINE_RING_FRAMES = 20
+REFINE_RING_FRAMES = 45
+REFINE_FRAME_MS = 40
 WAVE_BARS = 9
 FRAME_MS = 80
 MARGIN = 8
@@ -145,7 +146,7 @@ def project_inline_visuals(view: InlineDictationView, *, hover: str = "") -> Inl
     spinner = (
         "refine" if view.phase == "refining" else
         "raw" if view.phase == "pasting" else
-        view.chosen or "wave" if view.phase == "finalizing" else None
+        ("raw" if view.chosen == "raw" else "wave") if view.phase == "finalizing" else None
     )
     panel_title, panel_message = _notice_card(view)
     return InlineVisuals(
@@ -221,7 +222,7 @@ def _blend(first: str, second: str, amount: float) -> tuple[int, int, int]:
 @lru_cache(maxsize=1)
 def _button_perimeter() -> tuple[tuple[float, float], ...]:
     """Uniform-distance clockwise samples on the circular button border."""
-    radius = REFINE_DIAMETER/2-.75
+    radius = REFINE_DIAMETER/2-.55
     return tuple(
         (radius*math.cos(index*2*math.pi/160-math.pi/2),
          radius*math.sin(index*2*math.pi/160-math.pi/2))
@@ -232,12 +233,19 @@ def _button_perimeter() -> tuple[tuple[float, float], ...]:
 def _refine_ring(draw, cx, cy, unit, frame, fill):
     points = _button_perimeter()
     head = (frame % REFINE_RING_FRAMES)*len(points)//REFINE_RING_FRAMES
-    length = len(points)//4
-    for step in range(length):
-        start = points[(head-length+step) % len(points)]
-        end = points[(head-length+step+1) % len(points)]
-        color = _blend(fill, REFINE_LIGHT, (step+1)/length)
-        draw.line([(cx+start[0]*unit, cy+start[1]*unit), (cx+end[0]*unit, cy+end[1]*unit)], fill=color, width=max(1, round(1.5*unit)))
+    # Matching opposing highlights share the same length and color gradient.
+    width = max(1, round(1.8*unit))
+    length = 68
+    for tip in (head, head + len(points)//2):
+        for step in range(1, length+1):
+            x, y = points[(tip-length+step) % len(points)]
+            fraction = step / length
+            color = _blend(fill, REFINE_LIGHT, .15 + .85*min(1, fraction/.84)**1.5)
+            if fraction > .84:
+                color = _blend(REFINE_LIGHT, "#FCFAFF", (fraction-.84)/.16)
+            px, py = cx+x*unit, cy+y*unit
+            r = width/2
+            draw.ellipse((px-r, py-r, px+r, py+r), fill=color)
 
 
 def _pill_layer(scale, border, refine_fill, raw_fill, spinner, heights, wave_color, allow_refine, frame, hover):

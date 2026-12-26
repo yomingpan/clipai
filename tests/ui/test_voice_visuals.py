@@ -48,7 +48,7 @@ def test_inline_phase_status_is_readable_without_animation(phase, status):
     ({"phase": "listening"}, "#3A3D41", "#F2F2F2", "#3A3D41", None),
     ({"phase": "finalizing"}, "#3A3D41", "#2A2B2E", "#3A3D41", "wave"),
     ({"phase": "finalizing", "chosen": "raw"}, "#3A3D41", "#2E9E5B", "#3A3D41", "raw"),
-    ({"phase": "finalizing", "chosen": "refine"}, "#3A3D41", "#2A2B2E", "#6C5CE7", "refine"),
+    ({"phase": "finalizing", "chosen": "refine"}, "#3A3D41", "#2A2B2E", "#6C5CE7", "wave"),
     ({"phase": "refining", "chosen": "refine"}, "#3A3D41", "#2A2B2E", "#6C5CE7", "refine"),
     ({"phase": "pasting", "chosen": "refine"}, "#3A3D41", "#2A2B2E", "#6C5CE7", "raw"),
     ({"phase": "awaiting", "allow_refine": False}, "#3A3D41", "#F2F2F2", "#2A2B2E", None),
@@ -141,13 +141,13 @@ def test_popup_voice_capsule_shares_dark_body_and_real_wave_with_pill():
 
 
 @pytest.mark.parametrize("scale", [1, 1.25, 1.5, 1.75, 2])
-def test_refine_light_moves_only_around_button_perimeter_and_loops_in_1600ms(scale):
-    from ClipAI.ui.voice_visuals import draw_pill, FRAME_MS, REFINE_RING_FRAMES
+def test_refine_light_moves_only_around_button_perimeter_and_loops_in_1800ms(scale):
+    from ClipAI.ui.voice_visuals import draw_pill, REFINE_FRAME_MS, REFINE_RING_FRAMES
     view = InlineDictationView("i", "refining", chosen="refine")
     first = draw_pill(view, scale=scale, frame=0)
-    quarter = draw_pill(view, scale=scale, frame=5)
+    quarter = draw_pill(view, scale=scale, frame=REFINE_RING_FRAMES//4)
     assert first.size == (round(160*scale), round(36*scale))
-    assert FRAME_MS*REFINE_RING_FRAMES == 1600
+    assert REFINE_FRAME_MS*REFINE_RING_FRAMES == 1800
     assert first.tobytes() == draw_pill(view, scale=scale, frame=REFINE_RING_FRAMES).tobytes()
     difference = ImageChops.difference(first, quarter)
     assert difference.getbbox() is not None
@@ -190,3 +190,22 @@ def test_refining_keeps_gray_fill_and_only_the_perimeter_gets_a_color_accent():
     bitmap = draw_pill(InlineDictationView("i", "refining", chosen="refine"), scale=3)
     red, green, blue = bitmap.getpixel((110*3, 10*3))
     assert max(red, green, blue)-min(red, green, blue) < 12
+
+
+def test_refine_ring_opposing_arcs_share_the_same_gradient_and_length():
+    from ClipAI.ui.voice_visuals import _refine_ring
+
+    class RecordingDraw:
+        def __init__(self):
+            self.colors = []
+
+        def ellipse(self, _bounds, *, fill):
+            self.colors.append(fill)
+
+    for frame in (0, 11, 23, 37):
+        draw = RecordingDraw()
+        _refine_ring(draw, 0, 0, 4, frame, "#414447")
+        halfway = len(draw.colors) // 2
+        assert halfway > 1
+        assert draw.colors[:halfway] == draw.colors[halfway:]
+        assert draw.colors[0] != draw.colors[halfway - 1]

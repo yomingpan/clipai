@@ -97,7 +97,7 @@ and `tests/ui/test_inline_dictation_owner.py`.
 voice controls. Rounded edges blend with the one pre-show memory-only backdrop;
 fully transparent pixels use #010203. Waveforms follow real level, become a flat
 muted line at silence/zero, and show 無聲 where required. Static phases schedule
-no frames; active animation uses 80 ms. Golden colors, copy/status strings,
+no frames; active animation uses 80 ms except for the 40 ms refinement ring. Golden colors, copy/status strings,
 chosen/spinner mapping and border states are in `tests/ui/test_voice_visuals.py`;
 `tests/architecture/test_voice_visuals_contract.py` prevents duplicated visuals.
 Buttons are circular, 24×24 with six logical pixels of shell clearance; the two delivery
@@ -105,8 +105,9 @@ buttons have an eight-pixel gap. Hover brightens an enabled button without
 moving its geometry. The charcoal shell uses one continuous light-gray outline;
 there is no separate top highlight stroke. Cancel and refine use gray circular fills; the enabled confirm uses
 a white circular fill. The enabled sparkle has a subtle, stationary white halo.
-During refinement, the fixed sparkle is surrounded by a 1.5-pixel fading,
-slightly violet quarter-circle light, moving clockwise once per 1600 ms. It stops when the
+During refinement, two opposed 1.8-pixel arcs with matching mist-violet tails
+and white tips orbit the fixed sparkle clockwise once per 1800 ms.
+The wave stays still. Finalization before refinement uses the wave spinner. It stops when the
 real refinement phase ends; paste status continues to reflect its own lifecycle.
 This visual revision supersedes the original 132×26 dimensions; historical
 latency and focus evidence in ADR-0022 describes that original geometry.

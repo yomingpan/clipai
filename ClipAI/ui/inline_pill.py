@@ -184,7 +184,8 @@ class InlinePill:
             self._lifecycle.cancel(self._frame_job)
             self._frame_job = None
         if animate and self._frame_job is None and self._shown:
-            self._frame_job = self._lifecycle.schedule(visuals.FRAME_MS, self._tick)
+            interval = visuals.REFINE_FRAME_MS if view.phase == "refining" else visuals.FRAME_MS
+            self._frame_job = self._lifecycle.schedule(interval, self._tick)
 
     def _tick(self) -> None:
         self._frame_job = None
