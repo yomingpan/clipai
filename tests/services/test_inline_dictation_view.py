@@ -2,7 +2,7 @@ import pytest
 
 from ClipAI.core.models import PasteTarget, PasteOutcome
 from ClipAI.core.voice import VoiceCaptureId, VoiceInlineTarget, VoiceEngineListening, VoiceEngineFinalSegment, VoiceEngineEnded, VoiceDraftTarget
-from ClipAI.services.voice_input import VoiceInputController, PasteInlineDictation
+from ClipAI.services.voice_input import VoiceInputController, PasteInlineDictation, StartVoiceCapture
 from ClipAI.core.voice import VoiceEngineFailed, VoiceTransportFailure
 
 
@@ -17,6 +17,12 @@ def test_capture_failure_projects_typed_reason_without_losing_partial_content(fa
     controller.request_capture(capture, VoiceInlineTarget("notice", TARGET, "minimal"))
     if partial:
         controller.observe_engine(VoiceEngineFinalSegment(capture, 0, "preserved"))
+    if failure is VoiceTransportFailure.NETWORK:
+        for _ in range(2):
+            retry = controller.observe_engine(VoiceEngineFailed(capture, failure, "arbitrary diagnostic detail"))
+            assert retry.effects == (StartVoiceCapture(capture, "zh-TW", 1 if partial else 0),)
+            assert retry.inline_view.capture_notice is None
+            assert not any(isinstance(effect, PasteInlineDictation) for effect in retry.effects)
     result = controller.observe_engine(VoiceEngineFailed(capture, failure, "arbitrary diagnostic detail"))
     assert result.inline_view.capture_notice == failure
     assert result.inline_view.phase == ("awaiting" if partial else "closed")
