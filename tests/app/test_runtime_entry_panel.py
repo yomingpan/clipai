@@ -322,6 +322,34 @@ def test_external_source_is_captured_before_panel_and_work_starts_after_projecti
     assert supervisor.task_classes[task_id] == "interactive"
 
 
+def test_replaying_recent_action_keeps_its_digit_when_panel_reopens() -> None:
+    refs = (
+        EntryActionRef("english_companion", "short"),
+        EntryActionRef("shorten_content", "short"),
+        EntryActionRef("critical_thinking", "short"),
+    )
+    history = RecentActionHistory(refs)
+    module, _, _, supervisor, workflows, _, _, commands, _ = make_module(
+        recent_actions=history,
+    )
+    opened = module.open()
+    complete_external_preparation(module, supervisor, commands)
+    module.handle(EntryPanelSlotSelected(opened.panel_id, 2))
+    assert workflows.starts[-1][:2] == ("shorten_content", "short")
+
+    # Simulate the accepted-step callback after the Action succeeds.
+    history.record(refs[1])
+    reopened = module.open()
+    assert reopened.panel_id != opened.panel_id
+    assert [(option.slot, option.action) for option in reopened.options[:3]] == list(
+        enumerate(refs, start=1)
+    )
+
+    complete_external_preparation(module, supervisor, commands)
+    module.handle(EntryPanelSlotSelected(reopened.panel_id, 2))
+    assert [start[:2] for start in workflows.starts] == [("shorten_content", "short")] * 2
+
+
 def test_recent_long_press_projects_the_current_block_reason() -> None:
     recent = RecentActionHistory(
         (EntryActionRef("translate_to_english", "long"),)

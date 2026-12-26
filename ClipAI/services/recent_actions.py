@@ -17,8 +17,10 @@ class RecentActionHistory:
         return self._refs
 
     def record(self, ref: EntryActionRef) -> tuple[EntryActionRef, ...]:
-        self._refs = (
-            ref,
-            *(item for item in self._refs if item.action_id != ref.action_id),
-        )[:3]
+        for index, item in enumerate(self._refs):
+            if item.action_id == ref.action_id:
+                self._refs = (*self._refs[:index], ref, *self._refs[index + 1:])
+                break
+        else:
+            self._refs = (ref, *self._refs[:2])
         return self._refs

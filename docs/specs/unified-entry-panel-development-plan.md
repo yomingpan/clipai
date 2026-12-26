@@ -188,7 +188,7 @@ Add one bounded feature slice:
 
 - `services/entry_panel.py`: immutable catalog/projection and pure navigation,
   search, density, numeric resolution and disabled-state transitions;
-- `services/recent_actions.py`: unique MRU policy over minimal Action refs;
+- `services/recent_actions.py`: unique Action references with stable slots on reuse;
 - `app/runtime_entry_panel.py`: launch/source/selection-operation identity,
   blocking preparation scheduling, Workflow admission and projection routing;
 - `ui/unified_entry_panel.py`: one CustomTkinter surface using the shared root;

@@ -335,7 +335,7 @@ UI behavior confirmed for the first release:
 ### 6. Recent actions are a small, independent aggregate
 
 Introduce `RecentActionRef(action_id, press_type)` and `RecentActionHistory`.
-It maintains a unique, most-recent-first top three list. It receives a precise,
+It maintains up to three unique Actions in shortcut order. It receives a precise,
 typed `WorkflowStepAccepted(workflow_id, step_id)` event—not a workflow snapshot
 revision. The event is enqueued only after `WorkflowController.complete`
 accepts the active invocation. `WorkflowRuntimeModule` resolves that immutable
@@ -346,7 +346,10 @@ with ordering in a dedicated atomic JSON file.
 Confirmed policy:
 
 - Replaying preserves the recorded press type.
-- A follow-up moves the root action to the front.
+- A successful Action already in the list updates its press type in place.
+- A successful Action outside the list enters slot 1 and shifts the existing
+  entries back, keeping at most three entries.
+- A successful follow-up records its root Action under the same rules.
 - Headless speech completions count.
 - Synthetic invocations do not count.
 - Partial failures, cancellation, replacement and transport completion do not

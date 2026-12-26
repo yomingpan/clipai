@@ -503,7 +503,7 @@ Recipe 回饋與使用引導應測：
   settlement、direct digit coexistence、Panel-open digit claim、top-row/numpad、
   injected event、stale timer、repeated hold、shutdown 與 no-double-invoke。
 - Recent tests 只接受 `WorkflowController` 已接受 step 的最小 identity，涵蓋
-  dedupe、press-type replay、follow-up root、headless direct Action、synthetic
+  dedupe、重開面板後重播鍵位不變、press-type replay、follow-up root、headless direct Action、synthetic
   exclusion、corrupt/restart/write failure 與 persisted privacy shape。所有可由
   runtime 記錄的 short／long reference 都必須有 localized Recent presentation；
   stale reference 必須安全省略，並以「成功 → record → Panel open」鎖定回歸。

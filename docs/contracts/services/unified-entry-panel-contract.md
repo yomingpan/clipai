@@ -29,7 +29,7 @@ then requests admission through the existing Workflow runtime.
   presentation seam：分類內 reference 沿用 candidate copy，分類外但合法的 press
   variant 使用 active pack 已編譯的 Action name 與 feedback `helps`；它不會把該
   variant 加進 category browse topology。未知或已移除的 recent reference 會被忽略。
-- `RecentActionHistory` owns the unique most-recent-first top three references.
+- `RecentActionHistory` owns up to three unique Action references in shortcut order.
 
 ## Legal lifecycle
 
@@ -143,6 +143,9 @@ presentation actuation only and does not merge Panel navigation with
   re-projected through the new active pack without persisting localized text.
 
 ## Recent success
+
+成功完成的 Action 若已在最近使用中，保留原本的數字位置並更新短按或長按版本。
+成功完成清單外的 Action 時，將它加入第 1 格，原有項目依序後移，最多保留三格。
 
 「用英文說出來」從「寫得出」清單與成功後的最近使用進入。
 這類顯示並朗讀的 Action 在反白來源無法確認時，需要使用者明確選擇凍結的剪貼簿，
