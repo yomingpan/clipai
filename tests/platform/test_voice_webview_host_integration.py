@@ -174,7 +174,8 @@ Object.defineProperty(navigator, "mediaDevices", {
             "failure": "unavailable",
             "detail": "No microphone was detected. Connect one and try again.",
         }
-        assert host.next("ended")["capture_id"] == "capture-1"
+        assert host.close_parent_transport() == 0
+        assert host.events.empty()
     finally:
         host.close()
 

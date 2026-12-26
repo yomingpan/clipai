@@ -22,6 +22,7 @@ from ClipAI.core.commands import (
     InlineDictationRefineSettled,
     PasteOperationCompleted,
     ToggleInlineDictation,
+    StopVoiceCapture,
     VoiceCaptureTimeout,
     VoiceEngineEventReceived,
 )
@@ -251,8 +252,8 @@ class Journey:
         elif step.action == "final":
             self.runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(self.capture_id, 0, step.text)))
         elif step.action == "stop":
-            # Automatic stop preserves the explicit review/cancel journey.
-            assert self.runtime.handle(VoiceCaptureTimeout(self.capture_id)), self._context()
+            # Explicit stop preserves the explicit review/cancel journey.
+            assert self.runtime.handle(StopVoiceCapture(self.capture_id)), self._context()
         elif step.action in {"stop_short", "stop_long"}:
             assert self.runtime.handle(ToggleInlineDictation("long" if step.action == "stop_long" else "short")), self._context()
         elif step.action == "change_mode":
@@ -515,6 +516,27 @@ def test_seeded_discard_races_quarantine_all_late_provider_events(seed: int, mon
     journey.assert_paste_count(0)
     assert journey.runtime.handle(ToggleInlineDictation()), f"seed={seed} {journey._context()}"
     assert journey.presenter.interaction_ids[-1] != journey.interaction_id, f"seed={seed} {journey._context()}"
+
+
+def test_inline_resumes_after_an_hour_of_silent_engine_restarts():
+    journey = Journey()
+    for action in ("start", "listening", "final"):
+        journey.apply(Step(action, action, "before"))
+    capture = journey.capture_id
+    for _ in range(60):
+        journey.clock.advance(60)
+        while journey.commands:
+            journey.runtime.handle(journey.commands.pop(0))
+        journey.apply(Step("pause", "ended"))
+        assert journey.engine.calls[-1] == ("start", capture, "zh-TW", 1)
+        journey.apply(Step("resume", "listening"))
+    assert len(journey.engine.calls) == 61
+    assert journey.controller.projection.remaining_seconds is None
+    assert not journey.runtime.handle(VoiceCaptureTimeout(capture))
+    journey.runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 1, "after")))
+    journey.apply(Step("manual", "stop"))
+    journey.apply(Step("finish", "ended"))
+    assert journey.presenter.choices[0].split() == ["before", "after"]
 
 
 def test_virtual_deadline_exposes_unconfirmed_provider_cancel_without_paste() -> None:

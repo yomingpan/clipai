@@ -53,14 +53,12 @@ def test_browser_speech_terminal_events_preserve_only_explicit_stop_interim() ->
     ]
     assert cancelled == [{"kind": "ended", "capture_id": "capture-1"}]
     assert network == [
-        {"kind": "failed", "capture_id": "capture-network", "failure": "unavailable",
+        {"kind": "failed", "capture_id": "capture-network", "failure": "network",
          "detail": "Speech recognition could not reach its service. Check your connection and try again."},
-        {"kind": "ended", "capture_id": "capture-network"},
     ]
     assert network_after_stop == [
-        {"kind": "failed", "capture_id": "capture-late-network", "failure": "unavailable",
+        {"kind": "failed", "capture_id": "capture-late-network", "failure": "network",
          "detail": "Speech recognition could not reach its service. Check your connection and try again."},
-        {"kind": "ended", "capture_id": "capture-late-network"},
     ]
     assert network_after_cancel == [{"kind": "ended", "capture_id": "capture-late-network"}]
 

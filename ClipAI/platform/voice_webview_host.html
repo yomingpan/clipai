@@ -56,7 +56,7 @@
     }
     item.lastInterim = "";
     if (failure) emit({kind: "failed", capture_id: item.id, failure, ...(detail ? {detail} : {})});
-    emit({kind: "ended", capture_id: item.id});
+    else emit({kind: "ended", capture_id: item.id});
     if (capture === item) capture = null;
   };
   const prepare = async command => {
@@ -106,7 +106,7 @@
       };
       recognition.onerror = event => {
         if (item.cancelled || item.finished) return;
-        if (event.error === "network") return finish(item, "unavailable", "Speech recognition could not reach its service. Check your connection and try again.");
+        if (event.error === "network") return finish(item, "network", "Speech recognition could not reach its service. Check your connection and try again.");
         if (item.stopped) return;
         if (event.error === "not-allowed") return finish(item, "permission_denied", "Microphone permission was denied.");
         if (event.error === "audio-capture") return finish(item, "unavailable", "No microphone was detected. Connect one and try again.");

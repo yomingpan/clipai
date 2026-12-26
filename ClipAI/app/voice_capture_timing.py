@@ -12,7 +12,7 @@ from ClipAI.core.commands import (
     VoiceFinalizeWatchdogExpired, VoiceSilenceWatchdogExpired,
 )
 from ClipAI.core.models import ShortcutPressId
-from ClipAI.core.voice import VoiceCaptureId, VoiceCapturePhase, VoiceProjection
+from ClipAI.core.voice import VoiceCaptureDestination, VoiceCaptureId, VoiceCapturePhase, VoiceProjection
 
 
 _LATENCY_LOGGER = logging.getLogger("clipai.voice_latency")
@@ -69,6 +69,10 @@ class VoiceCaptureTiming:
         )
         self._capture_started_at = self._capture_pressed_at = None
 
+    @property
+    def has_deadline(self) -> bool:
+        return self._deadline is not None
+
     def observe(self, projection: VoiceProjection) -> None:
         capture_id = projection.capture_id
         if capture_id is None:
@@ -91,7 +95,7 @@ class VoiceCaptureTiming:
             if self._phase is not VoiceCapturePhase.LISTENING:
                 self._log_listening_latency(capture_id)
             self._cancel("finalize")
-            if self._deadline is None:
+            if self._deadline is None and projection.capture_destination is not VoiceCaptureDestination.INLINE:
                 self._deadline = self._clock() + 120.0
                 self._timers["deadline"] = self._schedule(120.0, lambda: self._expire(capture_id))
                 self._schedule_countdown(capture_id)

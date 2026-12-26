@@ -85,6 +85,7 @@ def _notice_card(view: InlineDictationView) -> tuple[str, str]:
         VoiceTransportFailure.PERMISSION_DENIED: "需要麥克風權限",
         VoiceTransportFailure.PERMISSION_BLOCKED: "麥克風權限遭封鎖",
         VoiceTransportFailure.UNAVAILABLE: "語音服務無法使用",
+        VoiceTransportFailure.NETWORK: "語音服務連線中斷",
         VoiceTransportFailure.INITIALIZATION_FAILED: "麥克風未能啟動",
         VoiceTransportFailure.PROCESS_CRASHED: "語音辨識意外中斷",
         VoiceTransportFailure.PROTOCOL_ERROR: "語音辨識回應異常",
@@ -97,7 +98,7 @@ def _notice_card(view: InlineDictationView) -> tuple[str, str]:
             return title, "已保留辨識到的文字。可貼上原文或複製內容；使用前請確認內容是否完整。"
         if notice in {VoiceTransportFailure.PERMISSION_DENIED, VoiceTransportFailure.PERMISSION_BLOCKED}:
             return title, "請在系統或語音服務設定中允許麥克風，再重新開始。"
-        if notice == VoiceTransportFailure.UNAVAILABLE:
+        if notice in {VoiceTransportFailure.UNAVAILABLE, VoiceTransportFailure.NETWORK}:
             return title, "未送出貼上。請檢查連線與語音設定後再試。"
         return title, "這次沒有可送出的文字，請重新開始。"
     if view.phase == "closed":

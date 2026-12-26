@@ -40,7 +40,7 @@ evidence that its first frame was visible, and Paste Dispatch is not insertion.
 | Either mode, long stop | Stop with explicit refinement delivery; refine then request Paste. | Threshold only previews; release creates the one intent. |
 | Automatic stop, then explicit choice | Show complete text in the same Pill's review panel with no chosen delivery. Short/✓ selects raw; long/✦ selects refinement. | No Paste or provider before that choice. |
 | Mode change during capture | Save the selected mode through a typed tray command. | A failed save changes nothing; a successful save affects only later interactions. |
-| No speech or recognition failure | Stop or timeout without usable canonical text. | No Paste; show a truthful retryable failure. Preserved recognized text remains recoverable when available. |
+| No speech or recognition failure | Stop without usable canonical text. | No Paste; show a truthful retryable failure. Preserved recognized text remains recoverable when available. |
 | Refinement unavailable, failed, or empty | Preserve the original text and show complete text in recovery. | Offer explicit Paste raw, Copy, or Discard. Never silently Paste the original. |
 | Frozen target invalid or focus refused | Reject the Paste attempt without selecting a new foreground target. | Keep complete text and Copy/manual-paste guidance visible. |
 | Esc during capture, refinement, or Paste | Cancel only the matching operation. | After discard, no new Paste admission; wait for provider cancellation admission or Paste settlement before allowing a new capture. Dispatch cannot be undone. |
@@ -129,7 +129,15 @@ interaction retires that older notice immediately so it cannot cover the new
 status view; any late close request remains scoped to the older view lease.
 
 The engine promotes its last interim segment once on stop and discards it on
-cancel. The 120-second listening limit begins only on the matching Listening
+cancel. Inline listening has no deadline. After each natural engine end, even
+after repeated silent rounds, restart with the same capture and next segment
+sequence until explicit stop, cancellation, shutdown, or engine failure.
+The WebView emits one terminal event per attempt. A network error permits
+two automatic Inline retries without new finalized text. Keep the capture
+identity and sequence, reset the retry count on nonblank final text, and
+never retry after stop or cancellation. Device and permission errors remain
+terminal. Audio during a reconnect may be lost.
+The 120-second limit for non-inline capture starts on the matching Listening
 event. The six-second stop/cancel watchdog produces a retryable timeout, never
 a fabricated success. No provider call or Paste follows from opening,
 rendering, focusing, or closing a view.

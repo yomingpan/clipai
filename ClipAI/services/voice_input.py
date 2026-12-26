@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from typing import Literal
+import logging
 import uuid
 
 from ClipAI.core.errors import InlineRefinementFailureReason
@@ -192,6 +193,7 @@ class _Capture:
     safety_limit_reached: bool = False
     progress_since_restart: bool = False
     restarts_without_progress: int = 0
+    network_retries: int = 0
     inline_delivery: bool | None = None
     preview_refine: bool = False
 
@@ -730,6 +732,7 @@ class VoiceInputController:
         capture.segments[event.sequence] = event.text
         if event.text.strip():
             capture.progress_since_restart = True
+            capture.network_retries = 0
         while capture.next_sequence in capture.segments:
             capture.next_sequence += 1
         return self._transition()
@@ -742,7 +745,7 @@ class VoiceInputController:
                 self._capture = None
                 self._message = "Voice Input stopped before the microphone was ready. Try again."
                 return self._transition(self._restore_effect(capture.capture_id, target, self._message, capture_notice=VoiceTransportFailure.INITIALIZATION_FAILED))
-            if capture.progress_since_restart:
+            if isinstance(capture.target, VoiceInlineTarget) or capture.progress_since_restart:
                 capture.restarts_without_progress = 0
             else:
                 capture.restarts_without_progress += 1
@@ -789,6 +792,23 @@ class VoiceInputController:
 
     def _settle_failed(self, capture: _Capture, event: VoiceEngineFailed) -> VoiceTransition:
         target = capture.target
+        if isinstance(target, VoiceInlineTarget):
+            retry = (
+                event.failure is VoiceTransportFailure.NETWORK
+                and not capture.stop_requested
+                and not capture.cancelled
+                and capture.network_retries < 2
+            )
+            logging.getLogger(__name__).warning(
+                "Inline recognition failure=%s retry=%s", event.failure.value, retry,
+            )
+            if retry:
+                capture.network_retries += 1
+                capture.phase = VoiceCapturePhase.STARTING
+                capture.interim_text = ""
+                capture.audio_level = 0.0
+                self._message = "Reconnecting speech recognition…"
+                return self._transition(StartVoiceCapture(capture.capture_id, self._language, capture.next_sequence))
         self._capture = None
         if event.failure in {
             VoiceTransportFailure.PERMISSION_DENIED,
@@ -938,6 +958,7 @@ def _failure_message(failure: VoiceTransportFailure, detail: str) -> str:
         VoiceTransportFailure.PERMISSION_DENIED: "Microphone permission was denied.",
         VoiceTransportFailure.PERMISSION_BLOCKED: "Microphone permission is blocked.",
         VoiceTransportFailure.UNAVAILABLE: "Voice Input is unavailable on this device.",
+        VoiceTransportFailure.NETWORK: "Speech recognition lost its connection.",
         VoiceTransportFailure.INITIALIZATION_FAILED: "Voice Input could not start.",
         VoiceTransportFailure.PROCESS_CRASHED: "Voice Input stopped unexpectedly. Try again.",
         VoiceTransportFailure.PROTOCOL_ERROR: "Voice Input received an invalid recognition response.",

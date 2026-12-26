@@ -3,7 +3,7 @@ from __future__ import annotations
 from ClipAI.app.runtime_voice_input import VoiceInputRuntimeModule
 from ClipAI.app.runtime_workflows import VoiceCaptureAdmission
 from ClipAI.core.commands import ShortcutPressInvoked
-from ClipAI.core.commands import DisableVoiceInput, EnableVoiceInput, OpenVoiceSetup, OpenVoicePermissionSettings, RetryVoiceInputSetup, SetVoiceLanguage, ShortcutPressEnded, ShortcutPressStarted, StartPopupVoiceCapture, StopVoiceCapture, VoiceCaptureTimeout, VoiceCaptureCountdownTick, VoiceCaptureCountdownTickForCapture, VoiceCaptureHoldElapsed, VoiceCaptureWatchdogExpired, VoiceDisablePreferenceSaved, VoiceDisableShutdownCompleted, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoiceSilenceWatchdogExpired
+from ClipAI.core.commands import DisableVoiceInput, EnableVoiceInput, OpenVoiceSetup, OpenVoicePermissionSettings, RetryVoiceInputSetup, SetVoiceLanguage, ShortcutPressEnded, ShortcutPressStarted, StartPopupVoiceCapture, StopVoiceCapture, VoiceCaptureCountdownTick, VoiceCaptureCountdownTickForCapture, VoiceCaptureHoldElapsed, VoiceCaptureWatchdogExpired, VoiceDisablePreferenceSaved, VoiceDisableShutdownCompleted, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoiceSilenceWatchdogExpired
 from ClipAI.core.models import ControlSurfaceRef, InlineOrigin, PasteOutcome, PasteTarget, ShortcutPressId
 from ClipAI.core.state import SessionSnapshot, SessionStatus
 from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCapturePhase, VoiceDisableId, VoiceDraftTarget, VoiceEngineEnded, VoiceEngineFinalSegment, VoiceEngineListening, VoiceEngineSetupBlocked, VoiceFollowUpTarget, VoiceLanguage, VoiceLanguageChangeId, VoiceSetupId
@@ -258,7 +258,7 @@ def test_pending_inline_shortcut_selects_raw_without_restarting_capture():
     runtime.handle(ToggleInlineDictation())
     capture = controller.active_inline_capture_id()
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "original")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     calls = list(engine.calls)
     assert runtime.handle(ToggleInlineDictation())
@@ -283,7 +283,7 @@ def test_inline_target_is_frozen_at_start_and_choice_shortcut_delivers_without_r
     reader[0] = None
     runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture)))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    assert runtime.handle(VoiceCaptureTimeout(capture))
+    assert runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     assert presenter.choices == ["spoken words"]
     assert runtime.handle(ToggleInlineDictation())
@@ -306,7 +306,7 @@ def test_inline_stage_log_links_separate_ids_without_content_or_target_title(cap
     interaction_id = presenter.interaction_ids[0]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture_id)))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture_id, 0, "private dictated words")))
-    runtime.handle(VoiceCaptureTimeout(capture_id))
+    runtime.handle(StopVoiceCapture(capture_id))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture_id)))
     assert not runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture_id)))
 
@@ -389,7 +389,7 @@ def test_inline_without_target_preserves_text_without_offering_paste_choice():
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture)))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
 
     assert presenter.choices == []
@@ -410,7 +410,7 @@ def test_inline_does_not_reuse_a_stale_foreground_target_when_capture_probe_fail
     assert runtime.handle(ToggleInlineDictation())
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
 
     assert presenter.recoveries[0][:2] == (presenter.interaction_ids[0], "spoken words")
@@ -431,7 +431,7 @@ def test_inline_recovery_copy_is_explicit_and_reports_matching_completion(caplog
     runtime.handle(ToggleInlineDictation())
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "complete original text")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     interaction_id = presenter.interaction_ids[0]
 
@@ -463,7 +463,7 @@ def test_cancel_inline_choice_closes_without_pasting():
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture)))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
 
     assert runtime.cancel_inline_dictation()
@@ -490,7 +490,7 @@ def test_stale_view_commands_cannot_confirm_or_cancel_the_new_interaction() -> N
     new_id = presenter.interaction_ids[-1]
     new_capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(new_capture, 0, "new text")))
-    runtime.handle(VoiceCaptureTimeout(new_capture))
+    runtime.handle(StopVoiceCapture(new_capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(new_capture)))
 
     assert old_id != new_id
@@ -593,7 +593,7 @@ def test_discard_during_refinement_quarantines_late_provider_result():
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture)))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     interaction_id = presenter.interaction_ids[0]
     assert runtime.handle(ConfirmInlineDictation(interaction_id, True))
@@ -617,7 +617,7 @@ def test_refinement_escape_requests_provider_cancel_and_waits_for_typed_admissio
     runtime.handle(ToggleInlineDictation())
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     runtime.handle(ConfirmInlineDictation(presenter.interaction_ids[0], True))
     operation_id = requested[0][4]
@@ -644,7 +644,7 @@ def test_refinement_failure_reopens_original_text_and_never_pastes_fallback():
     runtime.handle(ToggleInlineDictation())
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     assert runtime.handle(ConfirmInlineDictation(presenter.interaction_ids[0], True))
     assert runtime.handle(InlineDictationRefineSettled(presenter.interaction_ids[0], error=True, operation_id=requested[0][4]))
@@ -667,7 +667,7 @@ def test_refinement_timeout_reaches_recovery_and_content_safe_trace(caplog):
     runtime.handle(ToggleInlineDictation())
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "private spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     interaction_id = presenter.interaction_ids[0]
     runtime.handle(ConfirmInlineDictation(interaction_id, True))
@@ -696,7 +696,7 @@ def test_refining_state_waits_for_provider_task_admission():
         runtime.handle(ToggleInlineDictation())
         capture = engine.calls[-1][1]
         runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-        runtime.handle(VoiceCaptureTimeout(capture))
+        runtime.handle(StopVoiceCapture(capture))
         runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
         assert runtime.handle(ConfirmInlineDictation(presenter.interaction_ids[0], True))
 
@@ -715,7 +715,7 @@ def test_inline_paste_terminal_requires_matching_operation_and_keeps_uncertain_t
     runtime.handle(ToggleInlineDictation())
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
     assert runtime.handle(ConfirmInlineDictation(presenter.interaction_ids[0]))
     interaction_id = presenter.interaction_ids[0]
@@ -745,7 +745,7 @@ def test_pending_inline_choice_rejects_ptt_before_workflow_admission():
     capture = engine.calls[-1][1]
     runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture)))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "spoken words")))
-    runtime.handle(VoiceCaptureTimeout(capture))
+    runtime.handle(StopVoiceCapture(capture))
     runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
 
     assert not runtime.handle_shortcut_started(ShortcutPressStarted(99, "voice_input"))

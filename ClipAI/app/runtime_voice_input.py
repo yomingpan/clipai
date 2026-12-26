@@ -363,6 +363,8 @@ class VoiceInputRuntimeModule:
                 command.remaining_seconds,
             )
         elif isinstance(command, VoiceCaptureTimeout):
+            if not self._timing.has_deadline:
+                return False
             transition = self._controller.request_stop(command.capture_id)
         elif isinstance(command, VoiceFinalizeWatchdogExpired):
             transition = self._controller.force_settle_pending_stop(command.capture_id)
@@ -459,6 +461,7 @@ class VoiceInputRuntimeModule:
         self._timing.observe(transition.projection)
         if (
             transition.projection.capture_phase is VoiceCapturePhase.LISTENING
+            and self._timing.has_deadline
             and transition.projection.remaining_seconds is None
             and transition.projection.capture_id is not None
         ):

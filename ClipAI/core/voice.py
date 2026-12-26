@@ -75,6 +75,7 @@ class VoiceCaptureSurfaceContext:
 
 
 class VoiceTransportFailure(str, Enum):
+    NETWORK = "network"
     PERMISSION_DENIED = "permission_denied"
     PERMISSION_BLOCKED = "permission_blocked"
     UNAVAILABLE = "unavailable"

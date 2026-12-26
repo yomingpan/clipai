@@ -524,6 +524,34 @@ def test_missing_microphone_returns_a_retriable_review_with_a_remedy() -> None:
     )
 
 
+def test_inline_network_retries_preserve_sequence_and_stop_on_persistent_failure():
+    c = ready_controller()
+    cid = VoiceCaptureId("network")
+    c.request_capture(cid, VoiceInlineTarget("inline", target().paste_target))
+    failure = VoiceEngineFailed(cid, VoiceTransportFailure.NETWORK)
+    for sequence in range(2):
+        c.observe_engine(VoiceEngineListening(cid))
+        c.observe_engine(VoiceEngineFinalSegment(cid, sequence, f"part{sequence}"))
+        for _ in range(2):
+            assert c.observe_engine(failure).effects == (StartVoiceCapture(cid, "zh-TW", sequence + 1),)
+            c.observe_engine(VoiceEngineListening(cid))
+    result = c.observe_engine(failure)
+    assert result.effects == ()
+    assert result.inline_view.text == "part0 part1"
+    assert result.inline_view.capture_notice == VoiceTransportFailure.NETWORK
+
+
+def test_inline_network_error_after_stop_does_not_reopen_microphone():
+    c = ready_controller()
+    cid = VoiceCaptureId("network")
+    c.request_capture(cid, VoiceInlineTarget("inline", target().paste_target))
+    c.observe_engine(VoiceEngineListening(cid))
+    c.request_stop(cid)
+    result = c.observe_engine(VoiceEngineFailed(cid, VoiceTransportFailure.NETWORK))
+    assert c.active_inline_capture_id() is None
+    assert not any(isinstance(effect, StartVoiceCapture) for effect in result.effects)
+
+
 def test_inline_network_failure_reports_recovery_without_paste() -> None:
     controller = ready_controller()
     capture = VoiceCaptureId("capture-network")
