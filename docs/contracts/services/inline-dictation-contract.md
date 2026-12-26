@@ -94,8 +94,10 @@ dispatched_unconfirmed or 1200 ms for cancelled. See `tests/ui/test_inline_pill.
 and `tests/ui/test_inline_dictation_owner.py`.
 
 `voice_visuals` is the sole palette/status/raster source for Pill and Popup
-voice controls. Rounded edges blend with the one pre-show memory-only backdrop;
-fully transparent pixels use #010203. Waveforms follow real level, become a flat
+voice controls. Rounded edges blend with the one pre-show memory-only backdrop.
+The Pill and panel average subpixel coverage within each output pixel so the
+backdrop cannot bleed beyond the rounded outline. Fully transparent pixels
+use #010203. Waveforms follow real level, become a flat
 muted line at silence/zero, and show 無聲 where required. Static phases schedule
 no frames; active animation uses 80 ms except for the 40 ms refinement ring. Golden colors, copy/status strings,
 chosen/spinner mapping and border states are in `tests/ui/test_voice_visuals.py`;

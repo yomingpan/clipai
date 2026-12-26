@@ -284,7 +284,9 @@ def _pill_layer(scale, border, refine_fill, raw_fill, spinner, heights, wave_col
         _spinner(draw, WAVE_CENTER*unit, CENTER_Y*unit, unit, frame, CONFIRM)
     else:
         _wave(draw, WAVE_LEFT*unit, CENTER_Y*unit, WAVE_WIDTH*unit, unit, heights, wave_color)
-    return layer.resize(size, Image.Resampling.LANCZOS)
+    # Average only covered subpixels. A wider filter can introduce nonzero
+    # alpha outside the outline and expose pixels from a stale backdrop.
+    return layer.resize(size, Image.Resampling.BOX)
 
 
 # Cache only bounded, content-free static geometry. Background pixels and
@@ -308,7 +310,7 @@ def draw_panel(*, scale: float = 1, backdrop: Image.Image | None = None) -> Imag
     size = (round(CANVAS_WIDTH*scale), round(PANEL_HEIGHT*scale))
     layer = Image.new("RGBA", (size[0]*SUPERSAMPLE, size[1]*SUPERSAMPLE))
     ImageDraw.Draw(layer).rounded_rectangle((0, 0, layer.width-1, layer.height-1), radius=PANEL_RADIUS*scale*SUPERSAMPLE, fill=BODY)
-    return composite_backdrop(layer.resize(size, Image.Resampling.LANCZOS), backdrop)
+    return composite_backdrop(layer.resize(size, Image.Resampling.BOX), backdrop)
 
 
 def draw_voice_capsule(

@@ -93,6 +93,35 @@ def test_waveform_uses_real_level_and_is_flat_when_silent_or_inactive():
     assert max(wave_heights(.1)) < max(wave_heights(.8))
 
 
+@pytest.mark.parametrize("scale", [1, 1.25, 1.5, 2])
+@pytest.mark.parametrize("surface", ["pill", "panel"])
+def test_old_backdrop_does_not_show_outside_rounded_outline(scale, surface):
+    from PIL import ImageDraw
+    from ClipAI.ui import voice_visuals as visuals
+
+    if surface == "pill":
+        width, height, radius = visuals.BASE_WIDTH, visuals.BASE_HEIGHT, visuals.CENTER_Y
+        render = lambda backdrop: visuals.draw_pill(
+            InlineDictationView("i", "awaiting"), scale=scale, backdrop=backdrop
+        )
+    else:
+        width, height, radius = visuals.CANVAS_WIDTH, visuals.PANEL_HEIGHT, visuals.PANEL_RADIUS
+        render = lambda backdrop: visuals.draw_panel(scale=scale, backdrop=backdrop)
+
+    size = round(width * scale), round(height * scale)
+    samples = visuals.SUPERSAMPLE
+    coverage = Image.new("L", tuple(dimension * samples for dimension in size))
+    ImageDraw.Draw(coverage).rounded_rectangle(
+        (0, 0, coverage.width - 1, coverage.height - 1), radius * scale * samples, fill=255
+    )
+    covered = coverage.resize(size, Image.Resampling.BOX)
+    old_backdrop = Image.new("RGB", size, "white")
+    bitmap = render(old_backdrop)
+    outside = covered.point(lambda alpha: 255 if alpha == 0 else 0)
+    key = Image.new("RGB", size, visuals.TRANSPARENT_KEY)
+    assert ImageChops.composite(bitmap, key, outside).tobytes() == key.tobytes()
+
+
 def test_raster_edges_blend_with_backdrop_and_keep_fully_transparent_pixels_keyed():
     from ClipAI.ui.voice_visuals import draw_pill
     background = Image.new("RGB", (160, 36), (210, 220, 230))
