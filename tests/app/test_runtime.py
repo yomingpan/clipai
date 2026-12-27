@@ -705,7 +705,7 @@ class PopupSpeech:
             self.cancel_operation(self.current[0])
 
 
-def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics_exporter=None, notifier=None, speech_coordinator=None, model_preferences=None, reload_provider_settings=None, validate_provider_credential=None, build_provider_candidate=None, discover_provider_models=None, action_feedback=None, guidance_preferences=None, guidance_preferences_presenter=None, speech_speed_presenter=None, submit_error=None, include_voice_input: bool = False, include_inline: bool = False, personal_styles=None, entry_panel=None, recent_actions=None, recent_action_sink=None, action_language=None):
+def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics_exporter=None, notifier=None, speech_coordinator=None, model_preferences=None, reload_provider_settings=None, validate_provider_credential=None, build_provider_candidate=None, discover_provider_models=None, action_feedback=None, guidance_preferences=None, guidance_preferences_presenter=None, speech_speed_presenter=None, submit_error=None, include_voice_input: bool = False, include_inline: bool = False, personal_styles=None, entry_panel=None, recent_actions=None, recent_action_sink=None, action_language=None, config_bundle=None):
     action = ActionDefinition(
         "a",
         "Action",
@@ -769,9 +769,9 @@ def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics
         shortcut_definitions.append(ShortcutDefinition("voice_input", "ctrl+alt+w", "push_to_talk"))
     if include_inline:
         shortcut_definitions.append(ShortcutDefinition("inline", "right_alt", "inline_dictation"))
-    shortcuts = ShortcutCatalog(shortcut_definitions)
     describe = replace(action, id="describe", output_mode="popup_and_speech", personal_style_mode=None)
-    actions = ActionCatalog([action, shorten, refine, describe])
+    shortcuts = config_bundle.shortcuts if config_bundle is not None else ShortcutCatalog(shortcut_definitions)
+    actions = config_bundle.actions if config_bundle is not None else ActionCatalog([action, shorten, refine, describe])
     execute_action = FakeExecute()
     provider_configuration = ProviderConfigurationCoordinator(snapshot, backend)
     incident_reporter = IncidentReporter()
@@ -2922,6 +2922,70 @@ def test_panel_audio_result_speaks_only_its_accepted_step() -> None:
     runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id, 0))
     runtime.drain_commands()
     assert view.speech_coordinator.operation_for(workflow_id) == "newer-speech"
+
+
+def test_memory_assistant_shortcut_shows_one_cue_for_the_selected_phrase(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.models import LLMCompleted, LLMResult, SelectionCaptureOutcome, SelectionCaptureRequest
+    from ClipAI.platform.hotkey import create_hotkey_dispatcher
+    from ClipAI.services.execute_action import ActionExecutor
+    from ClipAI.services.input_resolver import InputResolver
+    from ClipAI.services.prompt_builder import PromptBuilder
+    from ClipAI.services.result_processor import ResultProcessor
+
+    bundle = load_config_bundle()
+    runtime, view, supervisor, outputs, _listener = make_runtime(config_bundle=bundle)
+    phrase = "scalloped edge"
+    cue = "想像扇貝殼的弧線連成一排，那一弧接一弧的邊就是 scalloped edge。"
+    clipboard = Mock(read_image=lambda: None, read_text=lambda: "unrelated clipboard")
+    selection = Mock(
+        begin_capture=lambda _target: SelectionCaptureRequest("test-capture", None),
+        capture=lambda *_args, **_kwargs: SelectionCaptureOutcome(text=phrase, status="selected"),
+    )
+    resolver = InputResolver(clipboard, selection)
+    runtime._workflow_module._input_resolver = resolver
+    runtime._workflow_module._execute_action = ActionExecutor(
+        input_resolver=resolver,
+        prompt_builder=PromptBuilder(bundle.app.system_prompt, bundle.output_profiles),
+        result_processor=ResultProcessor(bundle.output_profiles),
+        default_temperature=bundle.app.temperature,
+    )
+    requests = []
+
+    async def complete(_provider, request, _token, *, stream):
+        requests.append(request)
+        yield LLMCompleted(LLMResult(cue, "fake", request.model))
+
+    monkeypatch.setattr(FakeProvider, "execute", complete)
+    dispatcher = create_hotkey_dispatcher(
+        bundle.shortcuts.hotkey_map(), runtime.enqueue,
+        modifier_mode=bundle.app.modifier_mode,
+        timer_factory=lambda *_args: SimpleNamespace(start=lambda: None, cancel=lambda: None),
+    )
+    modifier_ctrl = SimpleNamespace(name="ctrl_l")
+    modifier_alt = SimpleNamespace(name="alt_l")
+    key_m = SimpleNamespace(char="m", vk=0x4D)
+    for key in (modifier_ctrl, modifier_alt, key_m):
+        dispatcher.on_press(key)
+    for key in (key_m, modifier_alt, modifier_ctrl):
+        dispatcher.on_release(key)
+    runtime.drain_commands()
+
+    controller = workflow(view, view.snapshots[-1].session_id)
+    supervisor.work[controller.snapshot.active_invocation_id]()
+    runtime.drain_commands()
+
+    assert len(requests) == 1
+    assert requests[0].messages[-1].content == f"【選文】\n{phrase}"
+    assert "最多兩個短句" in requests[0].messages[0].content
+    completed = view.snapshots[-1]
+    assert completed.status is SessionStatus.COMPLETED
+    assert completed.content == cue
+    assert completed.input_source == "selection"
+    assert outputs.spoken == [] and outputs.pasted == [] and outputs.copied == []
 
 
 def test_english_companion_plays_the_expression_then_the_example_from_the_accepted_step() -> None:

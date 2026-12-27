@@ -65,7 +65,7 @@ def test_catalog_rejects_duplicate_long_candidate_reference() -> None:
 
 
 @pytest.mark.parametrize(("slot", "category", "first", "fifth", "count"), [
-    ("4", "understand", "translate_to_traditional_chinese", "explain_chart", 8),
+    ("4", "understand", "translate_to_traditional_chinese", "explain_chart", 9),
     ("5", "write", "translate_to_english", "describe_in_english", 8),
     ("6", "think", "pyramid_position", "mece_decomposition", 16),
     ("7", "tools", "extract_screenshot_text", "command_coach", 5),

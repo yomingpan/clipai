@@ -78,7 +78,7 @@ def test_real_config_projects_every_shortcut_and_declared_long_variant() -> None
         modifier_mode=bundle.app.modifier_mode,
     ).items()
 
-    assert len(items) == 36
+    assert len(items) == 37
     assert [item.shortcut_id for item in items] == [definition.id for definition in bundle.shortcuts.definitions()]
     assert {item.shortcut_id for item in items if item.long_title} == {
         "translate_to_english",
@@ -92,6 +92,9 @@ def test_real_config_projects_every_shortcut_and_declared_long_variant() -> None
     question = next(item for item in items if item.shortcut_id == "contextual_question")
     assert question.title == "問這段"
     assert question.display_hotkey == "Ctrl + Alt + R"
+    memory = next(item for item in items if item.shortcut_id == "memory_assistant")
+    assert memory.title == "記憶助手"
+    assert memory.display_hotkey == "Ctrl + Alt + M"
     chart = next(item for item in items if item.shortcut_id == "explain_chart")
     assert chart.title == "讀懂圖表"
     assert chart.display_hotkey == "Ctrl + Alt + H"

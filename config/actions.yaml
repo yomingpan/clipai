@@ -371,6 +371,18 @@ actions:
   - explanation_or_relation_wrong
   - set_size_or_focus_unhelpful
   - other
+- id: memory_assistant
+  input_mode: selection_or_clipboard
+  external_fallback: selection_or_clipboard
+  output_mode: popup
+  output_profile: plain_text
+  prompt_variables:
+  - input
+  feedback_reason_ids:
+  - cue_unfamiliar
+  - cue_does_not_recall_target
+  - target_detail_inaccurate
+  - other
 - id: intent_preserving_dictation_editor
   input_mode: selection_or_clipboard
   external_fallback: selection_or_clipboard

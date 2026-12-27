@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "inventory": {
-    "actions": 37,
+    "actions": 38,
     "explicit_variants": [
       "translate_to_english:long",
       "english_companion:long",
@@ -11,9 +11,9 @@
       "extract_screenshot_text:long"
     ],
     "output_profiles": 12,
-    "shortcuts": 36,
-    "start_action_shortcuts": 32,
-    "entry_panel_candidates": 37
+    "shortcuts": 37,
+    "start_action_shortcuts": 33,
+    "entry_panel_candidates": 38
   },
   "default_system_prompt": "sha256:cc82d8e411e8fdbea01e7b3e367d4632ce6ed712a05b0dc3b292e8be953e0394",
   "resolved_actions": {
@@ -63,6 +63,8 @@
     "tradeoff_perspective:long": "sha256:eafab7fff19c7a080523ab903956c0fe341a0a601dd60a6ba5f8d21d1f584743",
     "extract_keywords:short": "sha256:f913fbc1f75f1bd07ca4d4b857d6cf93b95642563e4274e6a46affdebf88e28b",
     "extract_keywords:long": "sha256:8ef358972273a06a15358eb2c8d597e0d04ddffb9a94fc6e7f36e1dd4f789e6e",
+    "memory_assistant:short": "sha256:89a96e6c7a3e70032a25c7b1988233728ffc2acbb541ccb61308c6da2d3bdea7",
+    "memory_assistant:long": "sha256:7f3501a352f1ca20f92228ead5fa4a91543a4c5871681871319f3ff5aa275144",
     "intent_preserving_dictation_editor:short": "sha256:487ee7956df016e810c3bdf487f2b3aa23abe61f0d8ef86fc82455ca7023800a",
     "intent_preserving_dictation_editor:long": "sha256:4bb052eb039286a77dcd4608f8d4bff88589940fbceb1f169dc02b977589f548",
     "shorten_content:short": "sha256:f7cd8544ac62b118fdf613198686dd9f8ead3b8a826e851a0ca6feca01c06762",
@@ -106,7 +108,7 @@
     "session_handoff": "sha256:bd008a8518ed9802b1b0f183cfa8637efffdbce2b1e141d3645f45b8dc4cdd4e",
     "score_compact": "sha256:15018c5ad770219dd48501bb9c49cbaed347956e9dd94859cf5c0f9eed248cf1"
   },
-  "shortcut_matrix": "sha256:8c5e4472c83b71ddc03e1fa7b9814ee16290e33179cf933ab7e1586430956dcf",
+  "shortcut_matrix": "sha256:f82a6c2d5d7c6957bfd4b3ca8671af2a6e64a4e0bad24afc127e2a3e78e3837d",
   "entry_panel_candidates": {
     "translate_to_traditional_chinese:short": "sha256:3f2b79ca74b9bf97fd16d0e8d27f58bb00654fb39fdffcf07d3794ce3ec2672a",
     "english_companion:short": "sha256:8d2ea4cabb44e8458b0440c884291c14472f920e3714024ac9ce6face57dc7b7",
@@ -116,6 +118,7 @@
     "article_structure:short": "sha256:49fa176f835aa61aae239952fbd62de84bdc0d427734aa4b3943ddc047b9c45b",
     "check_claim_evidence:short": "sha256:2d5cb48977cfa534838393ac37eb5f430e8898a8733418f51c84cc7e7ad97ebd",
     "extract_keywords:short": "sha256:f2a6e9f53a58a694db44cbeab9516c1c65a9fe27a41c59f3371c1c81079be2db",
+    "memory_assistant:short": "sha256:716a2e9545bce876e13e1f385da4870a62698aea28a2dab32c9abb95ca4b76b5",
     "translate_to_english:short": "sha256:66bdacdec578c557e7b6c75ce4f49ba91bd37c6479b1719fdf3b7dd944136b93",
     "shorten_content:short": "sha256:0272148c70e09ebb4053c58b0ebca5bac801204ae1624caa02e89ddb7274a2e7",
     "personal_style_informal:short": "sha256:77706afb79150dd210f46f353649c3b4dcedf9ad476942dfde9673ca302eb8a7",

@@ -129,18 +129,18 @@ def test_action_language_inventory_and_prompt_contract_are_frozen() -> None:
         for variant in action.get("press_variants", {}).values()
     ]
 
-    assert len(actions) == 37
+    assert len(actions) == 38
     assert len(explicit_variants) == 6
-    assert len(shortcut_payload["shortcuts"]) == 36
+    assert len(shortcut_payload["shortcuts"]) == 37
     assert sum(
         shortcut["command"] == "start_action"
         for shortcut in shortcut_payload["shortcuts"]
-    ) == 32
+    ) == 33
     assert len(profile_payload["profiles"]) == 12
     assert sum(
         len(category.flagship) + len(category.advanced)
         for category in load_config_bundle().entry_panel.categories
-    ) == 37
+    ) == 38
 
     localized_actions = language_payload["actions"].values()
     prompts = [action["prompt"] for action in localized_actions]

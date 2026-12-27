@@ -32,6 +32,10 @@ candidates:
     press_type: short
     label: 中核キーワードを抽出
     description: 内容を理解するうえで重要な概念語を見つけます。
+  - action_id: memory_assistant
+    press_type: short
+    label: 記憶アシスタント
+    description: 選択テキストの意味、発音、関係、順序を思い出せる短い手がかりを一つ示します。
   - action_id: translate_to_english
     press_type: short
     label: 英語に翻訳

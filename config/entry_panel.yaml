@@ -29,6 +29,8 @@ categories:
         press_type: short
       - action_id: extract_keywords
         press_type: short
+      - action_id: memory_assistant
+        press_type: short
 
   - id: write
     slot: 5

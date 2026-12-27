@@ -534,7 +534,7 @@ def test_every_start_action_shortcut_has_feedback_for_short_and_long_press() -> 
     payload = yaml.safe_load(Path("config/shortcuts.yaml").read_text(encoding="utf-8"))
     start_actions = [item for item in payload["shortcuts"] if item["command"] == "start_action"]
 
-    assert len(start_actions) == 32
+    assert len(start_actions) == 33
     assert {item["id"]: item["hotkey"] for item in payload["shortcuts"]} == {
             "voice_input": "ctrl+alt+w",
             "inline_dictation": "right_alt",
@@ -558,6 +558,7 @@ def test_every_start_action_shortcut_has_feedback_for_short_and_long_press() -> 
         "temporary_viewpoint": "ctrl+alt+t",
         "session_handoff": "ctrl+alt+y",
         "extract_keywords": "ctrl+alt+e",
+        "memory_assistant": "ctrl+alt+m",
         "structure_score_prompt": "ctrl+alt+f",
         "extract_screenshot_text": "ctrl+alt+g",
         "explain_chart": "ctrl+alt+h",

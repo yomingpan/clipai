@@ -32,6 +32,10 @@ candidates:
     press_type: short
     label: 抽取核心關鍵字
     description: 找出理解內容最重要的概念詞。
+  - action_id: memory_assistant
+    press_type: short
+    label: 記憶助手
+    description: 給一個短線索，幫你想回選文的意思、讀音、關係或順序。
   - action_id: translate_to_english
     press_type: short
     label: 翻譯成英文
