@@ -21,6 +21,7 @@ from ClipAI.core.models import (
     ExternalWindowRef,
     ImageContent,
     InputDocument,
+    ModifierHoldId,
     PreparedInput,
 )
 from ClipAI.services.entry_panel import EntryPanelCoordinator
@@ -178,6 +179,27 @@ def test_numeric_migration_hint_is_consumed_only_for_a_new_panel_lifetime():
     assert first.panel_id == second.panel_id
     assert first.header_hint == "數字已改:1–3 最近、4–7 分類"
     assert calls == [True]
+
+
+def test_dictation_panel_uses_only_the_frozen_transcript_after_action_selection():
+    events = []
+    module, coordinator, _, supervisor, workflows, _, _, commands, _ = make_module(events=events)
+    assert module.open_from_dictation(ModifierHoldId(7), "dictated words")
+    assert coordinator.snapshot.source_preview.kind == "voice_transcript"
+    assert not module.open_from_dictation(ModifierHoldId(8), "new text")
+    assert not supervisor.work and not commands and not workflows.starts
+    assert events == ["panel:presented"]
+    module.select_action(EntryActionRef("shorten_content", "short"))
+    assert workflows.starts[-1][3].document == InputDocument("dictated words", "voice_transcript")
+
+
+def test_dictation_panel_mount_failure_releases_the_panel_lifetime():
+    module, coordinator, presenter, supervisor, workflows, *_ = make_module()
+    presenter.present_entry_panel = lambda snapshot: snapshot is None
+    assert not module.open_from_dictation(ModifierHoldId(7), "dictated words")
+    assert coordinator.snapshot is None
+    assert module.active_hold_id is None
+    assert not supervisor.work and not workflows.starts
 
 
 def complete_external_preparation(module, supervisor, commands) -> str:

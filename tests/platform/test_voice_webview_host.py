@@ -48,7 +48,8 @@ def test_browser_speech_terminal_events_preserve_only_explicit_stop_interim() ->
     stopped, cancelled, network, network_after_stop, network_after_cancel = json.loads(result.stdout)
 
     assert stopped == [
-        {"kind": "final", "capture_id": "capture-1", "sequence": 0, "text": "unfinished phrase"},
+        {"kind": "final", "capture_id": "capture-1", "sequence": 0, "text": "unfinished phrase",
+         "promoted_interim": True},
         {"kind": "ended", "capture_id": "capture-1"},
     ]
     assert cancelled == [{"kind": "ended", "capture_id": "capture-1"}]

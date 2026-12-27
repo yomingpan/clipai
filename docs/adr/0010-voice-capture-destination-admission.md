@@ -51,6 +51,10 @@ Trigger semantics remain intentionally distinct:
 - Both triggers target Follow-up from an eligible completed result.
 - Provider-active or invalid Workflows reject capture; only the global shortcut
   may create a new Voice Draft when no visible Workflow exists.
+- Solo Right Alt uses the same visible-Workflow admission when a Popup has
+  focus. It targets the focused body editor or the eligible Follow-up composer.
+  The UI adapter freezes the specific field and insertion range after admission,
+  and Inline Dictation retains ownership of stopping and delivery choice.
 
 `VoiceInputRuntimeModule` executes the admission result. It does not inspect
 Workflow status or select a destination.

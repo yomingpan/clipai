@@ -24,7 +24,7 @@ from ClipAI.core.workflow_view_projection import (
     SetVoiceDraftRevision, ShowActionMessage, ViewEffect, WorkflowViewOp, WorkflowViewState,
     displayed_step_id, project_workflow_view,
 )
-from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceProjection
+from ClipAI.core.voice import PopupDictationTarget, VoiceCapabilityPhase, VoiceCaptureAdmission, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceProjection
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface
 from ClipAI.ui.dialog_lifecycle import cancel_widget_timers, owned_window_is_open
 from ClipAI.ui.ime_composition import install_ime_composition_font
@@ -43,7 +43,8 @@ _LOGGER = logging.getLogger("clipai.ui.result_dialog")
 
 # Windows Tk maps Num Lock to Mod1 (0x0008), while physical Alt uses
 # the separate 0x00020000 state bit. Lock states must not disable Ctrl shortcuts.
-_POPUP_SHORTCUT_ALLOWED_MODIFIERS = 0x0002 | 0x0004 | 0x0008 | 0x0010
+_POPUP_LOCK_MODIFIERS = 0x0002 | 0x0008 | 0x0010
+_POPUP_SHORTCUT_ALLOWED_MODIFIERS = _POPUP_LOCK_MODIFIERS | 0x0004
 
 
 def _voice_status_word(
@@ -84,6 +85,10 @@ class _SessionView:
     bind_ms: int = 0
     standby_outcome: StandbyOutcome = "disabled"
     standby_age_ms: int | None = None
+    body_field_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    follow_up_field_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    result_was_edited: bool = False
+    follow_up_bound: bool = False
 
 
 @dataclass(frozen=True)
@@ -189,7 +194,10 @@ class ResultDialogPresenter:
 
     def workflow_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
         view = self._interactive_view(workflow_id)
-        if view is None or not view.content.strip():
+        if view is None:
+            return None
+        content = view.surface.semantic_content() if view.result_was_edited else view.content
+        if not content.strip():
             return None
         if view.step_id is None:
             if view.last_snapshot is None or view.last_snapshot.status is not SessionStatus.VOICE_REVIEW:
@@ -200,7 +208,7 @@ class ResultDialogPresenter:
         return ActiveWorkflowContext(
             workflow_id,
             step_id,
-            view.content,
+            content,
             view.surface.selected_text(),
         )
 
@@ -217,7 +225,57 @@ class ResultDialogPresenter:
             workflow_id,
             follow_up_requested=view.surface.follow_up_visible,
             selection=selection,
+            inline_body_focused=view.surface.body_editor_focused(),
         )
+
+    def freeze_popup_dictation_target(self, admission: VoiceCaptureAdmission) -> PopupDictationTarget | None:
+        workflow_id = admission.workflow_id
+        view = self._interactive_view(workflow_id) if workflow_id is not None else None
+        if workflow_id is None or view is None or view.last_snapshot is None:
+            return None
+        surface = view.surface
+        if admission.kind == "follow_up":
+            if not surface.follow_up_visible:
+                self._show_follow_up(workflow_id)
+            start, end = surface.follow_up_selection()
+            return PopupDictationTarget(
+                workflow_id, "follow_up", view.follow_up_field_id, surface.follow_entry.get(), start, end,
+                step_id=view.step_id,
+            )
+        if admission.kind == "popup_editor":
+            if not surface.body_editable and view.last_snapshot.status is SessionStatus.VOICE_REVIEW:
+                self._toggle_popup_editing(workflow_id)
+            if surface.body_editable:
+                start, end = surface.selection_range()
+                return PopupDictationTarget(
+                    workflow_id, "body", view.body_field_id, surface.semantic_content(), start, end,
+                    step_id=view.step_id,
+                    draft_revision=view.voice_draft_revision if view.last_snapshot.status is SessionStatus.VOICE_REVIEW else None,
+                )
+        return None
+
+    def insert_popup_dictation(self, target: PopupDictationTarget, text: str) -> bool:
+        view = self._interactive_view(target.workflow_id)
+        if view is None or view.last_snapshot is None or view.last_snapshot.active_invocation_id is not None:
+            return False
+        surface = view.surface
+        if target.field == "follow_up":
+            entry = surface.follow_entry
+            if (
+                view.follow_up_field_id != target.field_id or not surface.follow_up_visible
+                or entry.get() != target.text
+            ):
+                return False
+            surface.insert_follow_up_dictation(target.start, target.end, text)
+        else:
+            if (
+                view.body_field_id != target.field_id or not surface.body_editable
+                or surface.semantic_content() != target.text
+            ):
+                return False
+            surface.insert_body_dictation(target.start, target.end, text)
+        surface.show_action_message("已插入聽寫文字", 1300)
+        return True
 
     def set_popup_opacity(self, state: PopupOpacityState) -> None:
         self._popup_opacity = state
@@ -273,7 +331,7 @@ class ResultDialogPresenter:
     def present_workflow_attention(self, attention: WorkflowAttention) -> None:
         self._attention_updates.put(attention)
 
-    def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> None:
+    def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> bool | None:
         if snapshot is None:
             primary_entry = self._primary_entry_surface
             if primary_entry is not None:
@@ -290,7 +348,7 @@ class ResultDialogPresenter:
             self._restore_focus_after_owned_surface()
             return
         if self._native_window_surface is None or self._display_metrics is None:
-            return
+            return False
         self._hold_focus_for_owned_surface()
         anchor = self._owned_popup_bounds()
         if self._entry_panel_dialog is None:
@@ -332,9 +390,11 @@ class ResultDialogPresenter:
                 else host.mount(panel_lease, dialog)
             )
             if not mounted:
-                host.close()
+                dialog.close()
+                if active_lease is None:
+                    host.close()
                 self._restore_focus_after_owned_surface()
-                return
+                return False
             self._entry_panel_dialog = dialog
             self._primary_entry_surface = _PrimaryEntrySurface(
                 dialog,
@@ -342,13 +402,17 @@ class ResultDialogPresenter:
                 panel_lease,
             )
             if active_lease is None:
-                if snapshot.status == "preparing":
+                shown = (
                     host.apply_visibility("visible_no_activate")
-                else:
-                    host.show(panel_lease)
+                    if snapshot.status == "preparing" else host.show(panel_lease)
+                )
+                if not shown:
+                    self.present_entry_panel(None)
+                    return False
             dialog.reveal()
-            return
+            return True
         self._entry_panel_dialog.show(snapshot, anchor=anchor)
+        return True
 
     def transition_entry_panel_to_popup(
         self,
@@ -416,6 +480,8 @@ class ResultDialogPresenter:
         for view in self._views.values():
             if view.last_snapshot is not None:
                 self._configure_voice_control(view.last_snapshot, view)
+                if view.surface.follow_up_visible:
+                    self._refresh_follow_up_send(view.last_snapshot.session_id)
 
     def _hold_focus_for_shortcut_guide(self) -> None:
         self._hold_focus_for_owned_surface()
@@ -691,7 +757,13 @@ class ResultDialogPresenter:
         )
         view.revision = snapshot.revision
         view.content = snapshot.content
-        view.step_id = displayed_step_id(snapshot)
+        step_id = displayed_step_id(snapshot)
+        previous_invocation = view.last_snapshot.active_invocation_id if view.last_snapshot is not None else None
+        if view.step_id != step_id or (
+            snapshot.active_invocation_id is not None and snapshot.active_invocation_id != previous_invocation
+        ):
+            view.follow_up_field_id = uuid.uuid4().hex
+        view.step_id = step_id
         popup_model = project_popup_presentation(
             snapshot,
             speech_speed=getattr(self, "_speech_speed", None),
@@ -702,6 +774,8 @@ class ResultDialogPresenter:
         for operation in operations:
             self._apply_view_operation(snapshot, view, operation, popup_model)
         view.last_snapshot = snapshot
+        if any(isinstance(operation, RenderPopup) for operation in operations):
+            self._configure_edit_action(snapshot.session_id, view, snapshot)
         if show_preparing:
             showing = monotonic()
             applied = view.dialog.apply_external_output_visibility("visible_no_activate")
@@ -735,6 +809,7 @@ class ResultDialogPresenter:
             case SetVoiceDraftRevision(revision):
                 view.voice_draft_revision = revision
             case SetEditableContent(text, caret_offset):
+                view.body_field_id = uuid.uuid4().hex
                 def update_voice_draft(edited: str) -> None:
                     expected_revision = view.voice_draft_revision
                     view.voice_draft_revision += 1
@@ -748,12 +823,18 @@ class ResultDialogPresenter:
             case ShowActionMessage(text, duration_ms):
                 view.surface.show_action_message(text, duration_ms)
             case SetContent(chunks):
+                view.body_field_id = uuid.uuid4().hex
+                view.result_was_edited = False
                 view.surface.set_content_chunks(list(chunks))
             case AppendContent(text):
                 view.surface.append_content_text(text, "body")
             case SetPresentation(document):
+                view.body_field_id = uuid.uuid4().hex
+                view.result_was_edited = False
                 view.surface.set_presentation_document(document)
             case SetLoading(text):
+                view.body_field_id = uuid.uuid4().hex
+                view.result_was_edited = False
                 view.surface.set_loading(text)
             case InsertFollowUp(text):
                 view.surface.insert_follow_up_text(text)
@@ -882,14 +963,14 @@ class ResultDialogPresenter:
         operation_id = self._popup_control(session_id, view).begin_output("copy")
         if operation_id is None:
             return
-        text = excerpt if excerpt is not None else view.surface.selected_text()
+        text = excerpt if excerpt is not None else self._output_text(view)
         self._command_sink(CopyResult(session_id, text, operation_id))
 
     def _toggle_speech(self, session_id: str) -> None:
         view = self._interactive_view(session_id)
         if view is None:
             return
-        text = view.surface.selected_text()
+        text = self._output_text(view)
         operation_id = uuid.uuid4().hex
         if not view.speaking:
             operation_id = self._popup_control(session_id, view).begin_output("speech")
@@ -904,13 +985,20 @@ class ResultDialogPresenter:
         operation_id = self._popup_control(session_id, view).begin_output("archive")
         if operation_id is None:
             return
-        self._command_sink(ArchiveResult(session_id, view.surface.selected_text(), operation_id))
+        self._command_sink(ArchiveResult(session_id, self._output_text(view), operation_id))
+
+    @staticmethod
+    def _output_text(view: _SessionView) -> str | None:
+        selected = view.surface.selected_text()
+        if selected is None and view.result_was_edited:
+            return view.surface.semantic_content()
+        return selected
 
     def _paste(self, session_id: str) -> None:
         view = self._interactive_view(session_id)
         if view is None:
             return
-        text = view.surface.selected_text()
+        text = self._output_text(view)
         if view.last_snapshot is not None and view.last_snapshot.status is SessionStatus.VOICE_REVIEW:
             text = text if text is not None else view.surface.semantic_content()
         operation_id = self._popup_control(session_id, view).begin_output(
@@ -977,10 +1065,11 @@ class ResultDialogPresenter:
         view = self._views.get(session_id)
         if view is None:
             return
-        if view.last_snapshot is not None and view.last_snapshot.voice_capture_id is not None:
+        if self._in_active_voice_capture(view):
             view.surface.show_action_message("請先停止語音輸入", 1500)
             return
         if view.surface.follow_up_visible:
+            view.follow_up_field_id = uuid.uuid4().hex
             view.surface.hide_follow_up()
             view.surface.set_follow_up_active(False)
             return
@@ -992,12 +1081,17 @@ class ResultDialogPresenter:
             return
         view.surface.show_follow_up()
         view.surface.set_follow_up_active(True)
+        if view.follow_up_bound:
+            self._refresh_follow_up_send(session_id)
+            return
+        view.follow_up_bound = True
 
         def send() -> None:
-            if view.last_snapshot is not None and view.last_snapshot.voice_capture_id is not None:
+            if self._in_active_voice_capture(view):
                 return
             question = view.surface.follow_entry.get().strip()
             if question:
+                view.follow_up_field_id = uuid.uuid4().hex
                 view.surface.clear_follow_up_text()
                 view.surface.hide_follow_up()
                 view.surface.set_follow_up_active(False)
@@ -1009,8 +1103,15 @@ class ResultDialogPresenter:
                 else:
                     self._command_sink(FollowUp(session_id, question))
 
+        def send_on_enter(event) -> str | None:
+            if getattr(event, "state", 0) & ~_POPUP_LOCK_MODIFIERS:
+                return None
+            send()
+            return "break"
+
         view.surface.follow_send_button.configure(command=send)
-        view.surface.follow_entry.bind("<Return>", lambda _event: send(), add="+")
+        view.surface.follow_entry.bind("<Return>", send_on_enter, add="+")
+        view.surface.follow_entry.bind("<KP_Enter>", send_on_enter, add="+")
         view.surface.follow_entry.bind(
             "<KeyRelease>",
             lambda _event, sid=session_id: self._refresh_follow_up_send(sid),
@@ -1022,10 +1123,7 @@ class ResultDialogPresenter:
         view = self._views.get(session_id)
         if view is None:
             return
-        capture_active = (
-            view.last_snapshot is not None
-            and view.last_snapshot.voice_capture_id is not None
-        )
+        capture_active = self._in_active_voice_capture(view)
         view.surface.set_follow_up_send_enabled(
             not capture_active and bool(view.surface.follow_entry.get().strip())
         )
@@ -1267,13 +1365,14 @@ class ResultDialogPresenter:
             and global_projection.capture_id == capture_id
         ):
             remaining_seconds = global_projection.remaining_seconds
-        if (
-            capture_id is None
-            and global_projection is not None
-            and global_projection.workflow_id == snapshot.session_id
+        if capture_id is None and global_projection is not None and (
+            global_projection.workflow_id == snapshot.session_id
+            or global_projection.inline_workflow_id == snapshot.session_id
         ):
             capture_id = global_projection.capture_id
             phase = global_projection.capture_phase
+            if global_projection.inline_workflow_id == snapshot.session_id:
+                level = global_projection.audio_level
             silence_detected = global_projection.silence_detected
 
         if visible and capture_id is not None and phase is not None:
@@ -1322,7 +1421,8 @@ class ResultDialogPresenter:
             and snapshot.active_invocation_id is None
             and "follow_up" in snapshot.available_actions
         )
-        enabled = capability is VoiceCapabilityPhase.READY and ready_status
+        inline_pending = global_projection is not None and global_projection.inline_workflow_id == snapshot.session_id
+        enabled = capability is VoiceCapabilityPhase.READY and ready_status and not inline_pending
         if snapshot.active_invocation_id is not None or snapshot.status in {
             SessionStatus.READING_INPUT,
             SessionStatus.PREPARING_REQUEST,
@@ -1332,6 +1432,8 @@ class ResultDialogPresenter:
             tooltip = "Voice Input is available after the current answer finishes"
         elif capability is not VoiceCapabilityPhase.READY:
             tooltip = global_projection.message if global_projection is not None and global_projection.message else "Set up Voice Input from the tray"
+        elif inline_pending:
+            tooltip = "請先完成或取消目前的聽寫"
         else:
             tooltip = "Click to start Voice Input (Ctrl+Alt+W); audio is not saved"
         view.surface.configure_voice_action(
@@ -1376,7 +1478,7 @@ class ResultDialogPresenter:
         dialog = view.dialog
         toggle_voice_draft_mode = lambda event, sid=session_id: self._popup_shortcut(
             event,
-            self._toggle_voice_draft_mode,
+            self._toggle_popup_editing,
             sid,
         )
         navigate_back = lambda event, sid=session_id: self._popup_shortcut(
@@ -1395,7 +1497,7 @@ class ResultDialogPresenter:
         dialog.root.bind("<ButtonPress>", lambda _event, sid=session_id: self._pointer_pressed_inside(sid), add="+")
         dialog.root.bind("<Control-q>", lambda event, sid=session_id: self._popup_shortcut(event, self._toggle_speech, sid), add="+")
         dialog.root.bind("<Control-e>", lambda event, sid=session_id: self._popup_shortcut(event, self._toggle_pin, sid), add="+")
-        dialog.root.bind("<Control-c>", lambda event, sid=session_id: self._popup_shortcut(event, self._copy, sid), add="+")
+        dialog.root.bind("<Control-c>", lambda event, sid=session_id: self._copy_shortcut(event, sid), add="+")
         dialog.root.bind("<Control-s>", lambda event, sid=session_id: self._popup_shortcut(event, self._archive, sid), add="+")
         dialog.root.bind("<Control-r>", lambda event, sid=session_id: self._popup_shortcut(event, self._regenerate, sid), add="+")
         dialog.root.bind("<Control-p>", lambda event, sid=session_id: self._popup_shortcut(event, self._refine_voice_draft, sid), add="+")
@@ -1465,10 +1567,14 @@ class ResultDialogPresenter:
         ):
             self._attempt_initial_focus(session_id, view)
 
-    @staticmethod
-    def _in_active_voice_capture(view: _SessionView) -> bool:
+    def _in_active_voice_capture(self, view: _SessionView) -> bool:
         snapshot = view.last_snapshot
-        return snapshot is not None and snapshot.voice_capture_id is not None
+        projection = getattr(self, "_voice_projection", None)
+        return snapshot is not None and (
+            snapshot.voice_capture_id is not None
+            or projection is not None and projection.capture_id is not None
+            and projection.inline_workflow_id == snapshot.session_id
+        )
 
     def _shortcut(self, action: Callable[[str], None], session_id: str) -> str | None:
         view = self._interactive_view(session_id)
@@ -1481,6 +1587,11 @@ class ResultDialogPresenter:
             return self._shortcut(action, session_id)
         return "break"
 
+    def _copy_shortcut(self, event, session_id: str) -> str | None:
+        if isinstance(getattr(event, "widget", None), tk.Entry):
+            return None
+        return self._popup_shortcut(event, self._copy, session_id)
+
     def _paste_shortcut(self, event, session_id: str) -> str | None:
         if not _has_only_popup_shortcut_modifiers(event):
             return "break"
@@ -1491,13 +1602,42 @@ class ResultDialogPresenter:
             return None
         return self._shortcut(self._paste, session_id)
 
-    def _toggle_voice_draft_mode(self, session_id: str) -> None:
+    def _configure_edit_action(self, workflow_id: str, view: _SessionView, snapshot: SessionSnapshot) -> None:
+        available = snapshot.active_invocation_id is None and (
+            snapshot.status is SessionStatus.VOICE_REVIEW
+            or snapshot.status is SessionStatus.COMPLETED and bool(snapshot.content)
+        )
+        view.surface.configure_edit_action(
+            (lambda: self._toggle_popup_editing(workflow_id)) if available else None,
+            editing=available and view.surface.body_editable,
+        )
+
+    def _toggle_popup_editing(self, session_id: str) -> None:
         view = self._views.get(session_id)
-        if view is None or view.last_snapshot is None or view.last_snapshot.status is not SessionStatus.VOICE_REVIEW:
+        if view is None or view.last_snapshot is None or view.last_snapshot.active_invocation_id is not None:
             return
-        view.projection_state = replace(view.projection_state, voice_draft_editing=not view.projection_state.voice_draft_editing)
-        view.surface.set_voice_draft_editing(view.projection_state.voice_draft_editing)
-        self._project_popup_context(session_id, view)
+        if self._in_active_voice_capture(view):
+            view.surface.show_action_message("請先停止語音輸入", 1500)
+            return
+        status = view.last_snapshot.status
+        if status is SessionStatus.VOICE_REVIEW:
+            view.projection_state = replace(view.projection_state, voice_draft_editing=not view.projection_state.voice_draft_editing)
+            view.surface.set_voice_draft_editing(view.projection_state.voice_draft_editing)
+            if view.projection_state.voice_draft_editing:
+                view.dialog.lifecycle.focus(view.surface.content_text)
+            self._project_popup_context(session_id, view)
+        elif status is SessionStatus.COMPLETED and view.last_snapshot.content:
+            if view.surface.body_editable:
+                view.surface.set_voice_draft_editing(False)
+            else:
+                def edited(_text: str) -> None:
+                    view.result_was_edited = True
+
+                view.surface.begin_result_editing(edited)
+        else:
+            return
+        view.body_field_id = uuid.uuid4().hex
+        self._configure_edit_action(session_id, view, view.last_snapshot)
 
     def _navigate_back(self, session_id: str) -> None:
         self._command_sink(NavigateWorkflowBack(session_id))

@@ -75,6 +75,7 @@ EntryInputPreviewKind = Literal[
     "clipboard_image",
     "workflow_selection",
     "workflow_result",
+    "voice_transcript",
     "failed",
 ]
 PreparedInputUnavailableReason = Literal[
@@ -715,6 +716,9 @@ class InputDocument:
     image: ImageContent | None = None
 
 
+ContextualSourceKind = Literal["selection", "clipboard", "voice_transcript"]
+
+
 @dataclass(frozen=True)
 class PreparedInputResolution:
     document: InputDocument | None = field(default=None, repr=False)
@@ -737,12 +741,15 @@ class PreparedInput:
     clipboard_image: ImageContent | None = field(default=None, repr=False)
     selection_outcome: SelectionCaptureOutcome | None = None
     clipboard_override: bool = False
+    voice_document: InputDocument | None = field(default=None, repr=False)
 
     def use_clipboard(self) -> PreparedInput:
         """Explicit source choice; never performs a live clipboard read."""
         return replace(self, clipboard_override=True)
 
     def clipboard_preview(self, mode: InputMode = "clipboard") -> str:
+        if self.voice_document is not None:
+            return ""
         document = self.use_clipboard().resolve(mode).document
         if document is None:
             return ""
@@ -752,6 +759,14 @@ class PreparedInput:
         return "剪貼簿：" + (text if len(text) <= 90 else text[:89].rstrip() + "…")
 
     def __post_init__(self) -> None:
+        if self.voice_document is not None and (
+            self.voice_document.source != "voice_transcript"
+            or not self.voice_document.text.strip()
+            or self.voice_document.image is not None
+            or any((self.workflow_document, self.selection_document,
+                    self.clipboard_text_document, self.clipboard_image, self.selection_outcome))
+        ):
+            raise ValueError("dictation prepared input requires an exclusive voice transcript")
         external_values = (
             self.selection_document,
             self.clipboard_text_document,
@@ -783,6 +798,8 @@ class PreparedInput:
     def resolve(self, mode: InputMode, *, require_selection_evidence: bool = False) -> PreparedInputResolution:
         if self.workflow_document is not None:
             return PreparedInputResolution(document=self.workflow_document)
+        if self.voice_document is not None and mode != "clipboard_image":
+            return PreparedInputResolution(document=self.voice_document)
         if mode == "clipboard_image":
             if self.clipboard_image is None:
                 return PreparedInputResolution(

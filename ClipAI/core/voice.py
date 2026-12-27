@@ -72,6 +72,7 @@ class VoiceCaptureSurfaceContext:
     workflow_id: str
     follow_up_requested: bool = False
     selection: tuple[int, int] | None = None
+    inline_body_focused: bool = False
 
 
 class VoiceTransportFailure(str, Enum):
@@ -130,6 +131,7 @@ class VoiceEngineFinalSegment:
     capture_id: VoiceCaptureId
     sequence: int
     text: str
+    promoted_interim: bool = False
 
     def __post_init__(self) -> None:
         if self.sequence < 0:
@@ -184,12 +186,33 @@ class VoiceFollowUpTarget:
 
 
 @dataclass(frozen=True)
+class PopupDictationTarget:
+    workflow_id: str
+    field: Literal["body", "follow_up"]
+    field_id: str
+    text: str = field(repr=False)
+    start: int
+    end: int
+    step_id: str | None = None
+    draft_revision: int | None = None
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start <= self.end <= len(self.text):
+            raise ValueError("Popup dictation selection range is invalid")
+
+
+@dataclass(frozen=True)
 class VoiceInlineTarget:
     """A non-Workflow dictation target frozen when capture is requested."""
 
     interaction_id: str
     paste_target: PasteTarget | None
     mode: InlineInputMode = "choice"
+    popup: PopupDictationTarget | None = None
+
+    @property
+    def can_deliver(self) -> bool:
+        return self.paste_target is not None or self.popup is not None
 
 
 VoiceCaptureTarget: TypeAlias = VoiceDraftTarget | VoiceFollowUpTarget | VoiceInlineTarget
@@ -250,13 +273,14 @@ class VoiceProjection:
     capture_destination: VoiceCaptureDestination | None = None
     remaining_seconds: int | None = None
     pending_language: VoiceLanguage | None = None
+    inline_workflow_id: str | None = None
 
 
 @dataclass(frozen=True)
 class VoiceCaptureIntent:
     """Explicit request for a Voice capture destination."""
 
-    trigger: Literal["shortcut", "popup"]
+    trigger: Literal["shortcut", "popup", "inline"]
     workflow_id: str | None = None
     focused_surface: ControlSurfaceRef | None = None
     active_voice_workflow_id: str | None = None
@@ -266,7 +290,7 @@ class VoiceCaptureIntent:
 class VoiceCaptureAdmission:
     """Immutable destination decision shared by both Voice triggers."""
 
-    kind: Literal["create", "voice_review", "follow_up", "continue", "rejected"]
+    kind: Literal["create", "voice_review", "follow_up", "continue", "popup_editor", "rejected"]
     workflow_id: str | None = None
     target: VoiceDraftTarget | VoiceFollowUpTarget | None = None
     message: str = ""
@@ -297,3 +321,5 @@ class InlineDictationView:
     paste_outcome: PasteOutcome | None = None
     copy_state: Literal["idle", "pending", "succeeded", "failed"] = "idle"
     capture_notice: InlineCaptureNotice | None = None
+    transferring: bool = False
+    popup_destination: bool = False

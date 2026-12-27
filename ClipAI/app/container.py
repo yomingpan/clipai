@@ -510,6 +510,14 @@ def build_runtime(
         cancel_inline_paste=lambda operation_id: result_output_module.cancel_operation(operation_id),
         cancel_inline_refinement=inline_dictation.cancel,
         copy_inline=result_output_module.copy_inline,
+        open_dictation_panel=(
+            entry_panel_module.open_from_dictation if entry_panel_module is not None
+            else lambda _hold_id, _text: False
+        ),
+        freeze_popup_dictation=view.freeze_popup_dictation_target,
+        insert_popup_dictation=lambda target, text: (
+            workflow_module.accepts_inline_insertion(target) and view.insert_popup_dictation(target, text)
+        ),
         focused_surface_reader=lambda: user_control.focused_surface,
         open_permission_settings=open_microphone_privacy_settings,
     )

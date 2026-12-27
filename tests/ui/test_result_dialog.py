@@ -470,6 +470,15 @@ class Surface:
     def selected_text(self) -> str | None:
         return self.selected
 
+    body_editable = False
+
+    def body_editor_focused(self) -> bool:
+        return False
+
+    def configure_edit_action(self, command, *, editing=False) -> None:
+        self.edit_command = command
+        self.body_editable = editing
+
     def set_content_chunks(self, chunks) -> None:
         self.events.append(("content", chunks))
 
@@ -1155,6 +1164,8 @@ def test_shortcut_started_voice_follow_up_can_submit_with_enter() -> None:
     view.last_snapshot = previous.evolve()
     view.surface.follow_entry.get = lambda: "What changed?"
 
+    assert view.surface.follow_entry.bindings["<Return>"](type("Event", (), {"state": 0x0004})()) is None
+    assert not any(isinstance(event, FollowUp) for event in events)
     view.surface.follow_entry.bindings["<Return>"](None)
 
     assert events[-1] == FollowUp("s1", "What changed?")
@@ -1982,10 +1993,14 @@ def test_ctrl_enter_switches_voice_draft_mode_without_changing_ctrl_v_paste_inte
         def schedule(self, _delay_ms, _callback) -> str:
             return "scheduled"
 
+        def focus(self, _widget) -> None:
+            pass
+
     presenter, events = presenter_with_selection(None)
     view = presenter._views["s1"]
     view.dialog.root = ShortcutRoot()
     view.dialog.lifecycle = Lifecycle()
+    view.surface.content_text = object()
     view.last_snapshot = SessionSnapshot(
         "s1",
         1,
@@ -2648,6 +2663,68 @@ def test_real_popup_alpha_tracks_hover_keyboard_editing_and_voice(monkeypatch) -
         assert render(capturing=True) == 1.0
         assert render(owned_dialog=True) == 1.0
         assert render() == 0.75
+    finally:
+        if host is not None:
+            host.close()
+        root.destroy()
+
+
+@pytest.mark.integration
+def test_real_result_edit_preserves_selection_and_inserts_at_frozen_range() -> None:
+    import customtkinter as ctk
+
+    from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
+    from ClipAI.ui.base_dialog import canonical_caret_to_widget_offset
+
+    root = ctk.CTk()
+    root.withdraw()
+    host = None
+    try:
+        host = PrimarySurfaceHost(root, PrimarySurfaceSpec(PopupBounds(20, 20, 400, 336)), None)
+        dialog = BaseDialog(
+            title="Edit", width=400, height=336, show_on_create=False,
+            primary_surface_host=host, primary_surface_lease=host.acquire(),
+        )
+        surface = BaseResultSurface(dialog)
+        canonical = "First line 🙂\n選取這段\n" + "Long line for scroll testing\n" * 60
+        surface.set_content_chunks([(canonical, "body")])
+        dialog.show()
+        root.update()
+        box = surface.content_text
+        display_line = box.get("2.0", "2.end")
+        display_end = f"2.{canonical_caret_to_widget_offset(display_line, 2)}"
+        box.tag_add("sel", "2.0", display_end)
+        box.mark_set("insert", display_end)
+        box.yview_moveto(0.35)
+        scroll = box.yview()[0]
+        assert surface.selected_text() == "選取"
+
+        changes = []
+        surface.configure_edit_action(lambda: surface.begin_result_editing(changes.append))
+        surface._edit_button.invoke()
+        assert surface.body_editable
+        assert surface.selected_text() == "選取"
+        assert box.index("insert") == "2.2"
+        assert box.yview()[0] == pytest.approx(scroll, abs=0.025)
+        assert surface.semantic_content() == canonical
+        assert changes == []
+
+        start, end = surface.selection_range()
+        box.mark_set("insert", "3.0")
+        surface.insert_body_dictation(start, end, "新的")
+        root.update()
+        expected = canonical.replace("選取", "新的", 1)
+        assert surface.semantic_content() == expected
+        assert changes == [expected]
+
+        surface.show_follow_up()
+        surface.follow_entry.insert(0, "🙂word")
+        surface.follow_entry.select_range(2, 6)
+        start, end = surface.follow_up_selection()
+        assert (start, end) == (1, 5)
+        surface.follow_entry.icursor(0)
+        surface.insert_follow_up_dictation(start, end, "問題")
+        assert surface.follow_entry.get() == "🙂問題"
     finally:
         if host is not None:
             host.close()

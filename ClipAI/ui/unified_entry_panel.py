@@ -1167,6 +1167,7 @@ def _source_preview_text(preview: EntryInputSourcePreview | None) -> str:
     labels = {
         "preparing": "正在讀取選取內容…",
         "selection_text": "選取文字",
+        "voice_transcript": "本次聽寫",
         "clipboard_text": "剪貼簿文字",
         "clipboard_image": CLIPBOARD_IMAGE_LABEL,
         "workflow_selection": "Popup 選取文字",

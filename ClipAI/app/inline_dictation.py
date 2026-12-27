@@ -36,7 +36,7 @@ class InlineDictationCoordinator:
         self._paste = paste
         self._on_refine_settled = on_refine_settled
 
-    def submit(self, text: str, target: PasteTarget, *, refine: bool = False, interaction_id: str = "", operation_id: str = "") -> bool:
+    def submit(self, text: str, target: PasteTarget | None, *, refine: bool = False, interaction_id: str = "", operation_id: str = "") -> bool:
         if not operation_id:
             if refine:
                 self._on_refine_settled(interaction_id, operation_id, "", True, "failed")
@@ -55,7 +55,7 @@ class InlineDictationCoordinator:
         if not refine or action is None or executor is None or binding is None:
             if refine:
                 self._on_refine_settled(interaction_id, operation_id, "", True, "unavailable")
-            else:
+            elif target is not None:
                 self._paste(text, target, interaction_id, operation_id)
             return False
         cancellation = CancellationToken()

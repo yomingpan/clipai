@@ -11,6 +11,7 @@ from ClipAI.core.voice import (
     InlineDictationView,
     InlineDelivery,
     InlineCaptureNotice,
+    PopupDictationTarget,
     VoiceCaptureId,
     VoiceCaptureDestination,
     VoiceCaptureTarget,
@@ -36,7 +37,7 @@ from ClipAI.core.voice import (
     VoiceSetupId,
     VoiceTransportFailure,
 )
-from ClipAI.core.models import PasteOutcome, PasteTarget, ShortcutPressId
+from ClipAI.core.models import ModifierHoldId, PasteOutcome, PasteTarget, ShortcutPressId
 
 
 _UNSET_DISABLE_RESULT = object()
@@ -151,6 +152,22 @@ class CopyInlineText:
 
 
 @dataclass(frozen=True)
+class TransferInlineDictation:
+    interaction_id: str
+    hold_id: ModifierHoldId
+    text: str
+
+
+@dataclass(frozen=True)
+class DeliverPopupDictation:
+    interaction_id: str
+    operation_id: str
+    target: PopupDictationTarget
+    text: str
+    refine: bool = False
+
+
+@dataclass(frozen=True)
 class InlineDictationTrace:
     stage: Literal["choice_ready", "recovery_visible_requested", "copy_result"]
     interaction_id: str
@@ -162,7 +179,7 @@ VoiceEffect = (
     | PersistVoiceLanguage | StartVoiceCapture | StopVoiceCapture | CancelVoiceCapture
     | FinalizeVoiceDraft | FinalizeVoiceFollowUp | RestoreVoiceReview | RestoreVoiceFollowUp
     | PasteInlineDictation | DiscardInlineDictation | CancelInlinePaste | CancelInlineRefinement
-    | CopyInlineText
+    | CopyInlineText | TransferInlineDictation | DeliverPopupDictation
 )
 
 
@@ -183,7 +200,7 @@ class _Capture:
     phase: VoiceCapturePhase = VoiceCapturePhase.STARTING
     interim_text: str = ""
     next_sequence: int = 0
-    segments: dict[int, str] | None = None
+    segments: dict[int, VoiceEngineFinalSegment] | None = None
     stop_requested: bool = False
     cancelled: bool = False
     audio_level: float = 0.0
@@ -195,6 +212,7 @@ class _Capture:
     restarts_without_progress: int = 0
     network_retries: int = 0
     inline_delivery: bool | None = None
+    transfer_hold_id: ModifierHoldId | None = None
     preview_refine: bool = False
 
     def __post_init__(self) -> None:
@@ -221,6 +239,7 @@ class _PendingInline:
     preview_refine: bool = False
     copy_state: Literal["idle", "pending", "succeeded", "failed"] = "idle"
     capture_notice: InlineCaptureNotice | None = None
+    transferring: bool = False
 
 
 class VoiceInputController:
@@ -248,6 +267,10 @@ class VoiceInputController:
     @property
     def projection(self) -> VoiceProjection:
         capture = self._capture
+        inline_target = (
+            capture.target if capture is not None and isinstance(capture.target, VoiceInlineTarget)
+            else self._pending_inline.target if self._pending_inline is not None else None
+        )
         return VoiceProjection(
             self._capability,
             self._language,
@@ -267,6 +290,7 @@ class VoiceInputController:
             ),
             capture.remaining_seconds if capture is not None else None,
             self._pending_language[1] if self._pending_language is not None else None,
+            inline_target.popup.workflow_id if inline_target is not None and inline_target.popup is not None else None,
         )
 
     def request_setup(self, setup_id: VoiceSetupId) -> VoiceTransition:
@@ -420,7 +444,7 @@ class VoiceInputController:
         if capture is not None and isinstance(capture.target, VoiceInlineTarget) and capture.target.interaction_id == interaction_id:
             return self.request_stop(capture.capture_id, inline_delivery=refine)
         pending = self._pending_inline
-        if pending is None or pending.target.interaction_id != interaction_id or pending.target.paste_target is None or pending.refining or pending.paste_operation_id is not None or pending.paste_outcome is not None or pending.recovery_message or (refine and pending.refine_failed):
+        if pending is None or pending.target.interaction_id != interaction_id or not pending.target.can_deliver or pending.refining or pending.transferring or pending.paste_operation_id is not None or pending.paste_outcome is not None or pending.recovery_message or (refine and pending.refine_failed):
             return self._ignored()
         if refine:
             operation_id = f"inline-refine-{uuid.uuid4().hex}"
@@ -429,7 +453,33 @@ class VoiceInputController:
         else:
             operation_id = f"inline-paste-{uuid.uuid4().hex}"
             self._pending_inline = replace(pending, paste_operation_id=operation_id, chosen="raw", preview_refine=False)
-        return self._transition(PasteInlineDictation(pending.text, pending.target.paste_target, refine, pending.target.interaction_id, operation_id))
+        return self._transition(self._inline_delivery_effect(pending.target, pending.text, operation_id, refine))
+
+    @staticmethod
+    def _inline_delivery_effect(
+        target: VoiceInlineTarget, text: str, operation_id: str, refine: bool,
+    ) -> PasteInlineDictation | DeliverPopupDictation:
+        if target.popup is not None:
+            return DeliverPopupDictation(target.interaction_id, operation_id, target.popup, text, refine)
+        assert target.paste_target is not None
+        return PasteInlineDictation(text, target.paste_target, refine, target.interaction_id, operation_id)
+
+    def complete_popup_dictation(self, interaction_id: str, operation_id: str, inserted: bool) -> VoiceTransition:
+        pending = self._pending_inline
+        if (
+            pending is None or pending.target.popup is None
+            or pending.target.interaction_id != interaction_id
+            or pending.paste_operation_id != operation_id
+        ):
+            return self._ignored()
+        if inserted:
+            self._pending_inline = None
+            return self._transition(inline_view=InlineDictationView(interaction_id, "closed"))
+        self._pending_inline = replace(
+            pending, paste_operation_id=None,
+            recovery_message="原欄位已變更，可複製這次聽寫的文字。",
+        )
+        return self._transition()
 
     def accept_inline_refinement_admission(self, interaction_id: str, operation_id: str) -> VoiceTransition:
         pending = self._pending_inline
@@ -458,9 +508,8 @@ class VoiceInputController:
             )
         paste_operation_id = f"inline-paste-{uuid.uuid4().hex}"
         self._pending_inline = replace(pending, refining=False, refine_operation_id=None, paste_operation_id=paste_operation_id, delivery_text=text)
-        assert pending.target.paste_target is not None
-        self._message = "Preparing paste…"
-        return self._transition(PasteInlineDictation(text, pending.target.paste_target, False, interaction_id, paste_operation_id))
+        self._message = "Preparing insertion…" if pending.target.popup is not None else "Preparing paste…"
+        return self._transition(self._inline_delivery_effect(pending.target, text, paste_operation_id, False))
 
     def accept_inline_refinement_cancellation(self, interaction_id: str, operation_id: str, accepted: bool) -> VoiceTransition:
         pending = self._pending_inline
@@ -648,9 +697,21 @@ class VoiceInputController:
 
     def cancel_capture_for_workflow(self, workflow_id: str) -> VoiceTransition:
         capture = self._capture
+        if self.projection.inline_workflow_id == workflow_id:
+            return self.cancel_inline()
         if capture is None or isinstance(capture.target, VoiceInlineTarget) or capture.target.workflow_id != workflow_id:
             return self._ignored()
         return self.request_cancel(capture.capture_id)
+
+    def request_entry_panel_transfer(self, hold_id: ModifierHoldId) -> VoiceTransition:
+        capture = self._capture
+        if (
+            capture is None or not isinstance(capture.target, VoiceInlineTarget)
+            or capture.target.popup is not None or capture.stop_requested
+        ):
+            return self._ignored()
+        capture.transfer_hold_id = hold_id
+        return self.request_stop(capture.capture_id)
 
     def request_stop(self, capture_id: VoiceCaptureId, *, inline_delivery: bool | None = None) -> VoiceTransition:
         capture = self._matching_capture(capture_id)
@@ -724,12 +785,12 @@ class VoiceInputController:
         assert capture.segments is not None
         prior = capture.segments.get(event.sequence)
         if prior is not None:
-            if prior == event.text:
+            if prior == event:
                 return self._ignored()
             return self._settle_failed(capture, VoiceEngineFailed(event.capture_id, VoiceTransportFailure.PROTOCOL_ERROR))
         if event.sequence < capture.next_sequence:
             return self._ignored()
-        capture.segments[event.sequence] = event.text
+        capture.segments[event.sequence] = event
         if event.text.strip():
             capture.progress_since_restart = True
             capture.network_retries = 0
@@ -761,7 +822,7 @@ class VoiceInputController:
 
     def _settle_stop(self, capture: _Capture, *, timed_out: bool = False) -> VoiceTransition:
         assert capture.segments is not None
-        text_parts = [capture.segments[sequence] for sequence in range(capture.next_sequence)]
+        segments = [capture.segments[sequence] for sequence in range(capture.next_sequence)]
         warning = (
             "Recognition completed with a missing segment."
             if any(sequence > capture.next_sequence for sequence in capture.segments)
@@ -774,7 +835,7 @@ class VoiceInputController:
         if timed_out:
             notice = VoiceTransportFailure.TIMEOUT
             warning = "Voice Input timed out while finalizing. Try again."
-        text = " ".join(part.strip() for part in text_parts if part.strip())
+        text = " ".join(segment.text.strip() for segment in segments if segment.text.strip())
         capture_id, target, cancelled = capture.capture_id, capture.target, capture.cancelled
         inline_delivery = capture.inline_delivery
         self._capture = None
@@ -785,6 +846,12 @@ class VoiceInputController:
         if not text:
             self._message = warning or "No speech was recognized. Try again."
             return self._transition(self._restore_effect(capture_id, target, self._message, capture_notice=notice or "no_speech"))
+        if capture.transfer_hold_id is not None and isinstance(target, VoiceInlineTarget):
+            final_text = " ".join(
+                segment.text.strip() for segment in segments
+                if not segment.promoted_interim and segment.text.strip()
+            )
+            return self._settle_transfer(target, capture.transfer_hold_id, text, final_text, notice)
         self._message = warning or "Review your dictation."
         return self._finalize_transition(
             capture_id, target, text, warning, inline_delivery=inline_delivery, capture_notice=notice,
@@ -819,17 +886,45 @@ class VoiceInputController:
         if capture.cancelled:
             return self._transition(self._restore_effect(event.capture_id, target, self._message, capture_notice=event.failure))
         assert capture.segments is not None
-        text = " ".join(
-            capture.segments[sequence].strip()
-            for sequence in range(capture.next_sequence)
-            if capture.segments[sequence].strip()
-        )
+        segments = (capture.segments[sequence] for sequence in range(capture.next_sequence))
+        text = " ".join(segment.text.strip() for segment in segments if segment.text.strip())
         if text:
+            if capture.transfer_hold_id is not None and isinstance(target, VoiceInlineTarget):
+                return self._settle_transfer(target, capture.transfer_hold_id, text, "", event.failure)
             self._message = f"{self._message} Recognized content was preserved."
             return self._finalize_transition(
                 event.capture_id, target, text, self._message, capture_notice=event.failure,
             )
         return self._transition(self._restore_effect(event.capture_id, target, self._message, capture_notice=event.failure))
+
+    def _settle_transfer(
+        self, target: VoiceInlineTarget, hold_id: ModifierHoldId,
+        recoverable_text: str, final_text: str, notice: InlineCaptureNotice | None,
+    ) -> VoiceTransition:
+        can_open = notice is None and bool(final_text)
+        self._pending_inline = _PendingInline(
+            recoverable_text, target,
+            recovery_message="" if can_open else "無法轉入文字功能面板，可複製聽寫文字。",
+            capture_notice=notice, transferring=True,
+        )
+        if can_open:
+            return self._transition(TransferInlineDictation(target.interaction_id, hold_id, final_text))
+        return self._transition()
+
+    def complete_entry_panel_transfer(self, interaction_id: str, opened: bool) -> VoiceTransition:
+        pending = self._pending_inline
+        if (
+            pending is None or pending.target.interaction_id != interaction_id
+            or not pending.transferring or pending.recovery_message
+        ):
+            return self._ignored()
+        if opened:
+            self._pending_inline = None
+            return self._transition(inline_view=InlineDictationView(interaction_id, "closed"))
+        self._pending_inline = replace(
+            pending, recovery_message="無法轉入文字功能面板，可複製聽寫文字。",
+        )
+        return self._transition()
 
     def _restore_effect(
         self,
@@ -857,7 +952,7 @@ class VoiceInputController:
         capture_notice: InlineCaptureNotice | None = None,
     ) -> VoiceTransition:
         if isinstance(target, VoiceInlineTarget):
-            if target.paste_target is None:
+            if not target.can_deliver:
                 recovery_message = "No paste target is available. Copy the text and paste it manually."
                 if warning:
                     recovery_message = f"{warning} {recovery_message}"
@@ -925,6 +1020,8 @@ class VoiceInputController:
                 silence_detected=capture.silence_detected,
                 countdown_seconds=capture.remaining_seconds,
                 message=self._message,
+                transferring=capture.transfer_hold_id is not None and not capture.cancelled,
+                popup_destination=capture.target.popup is not None,
             )
         pending = self._pending_inline
         if pending is not None:
@@ -933,6 +1030,7 @@ class VoiceInputController:
                 "cancelling" if pending.discard_requested and pending.paste_outcome is None else
                 "settled" if pending.paste_outcome is not None and pending.paste_outcome.state in {"dispatched_unconfirmed", "cancelled"} else
                 "recovery" if pending.paste_outcome is not None or pending.recovery_message else
+                "finalizing" if pending.transferring else
                 "pasting" if pending.paste_operation_id is not None and pending.paste_outcome is None else
                 "refining" if pending.refining and pending.refine_admitted else
                 "finalizing" if pending.refining else "awaiting"
@@ -940,12 +1038,14 @@ class VoiceInputController:
             return InlineDictationView(
                 pending.target.interaction_id, phase, chosen=pending.chosen,
                 preview_refine=pending.preview_refine,
-                allow_refine=not pending.refine_failed and pending.target.paste_target is not None,
+                allow_refine=not pending.refine_failed and pending.target.can_deliver,
                 text=pending.delivery_text or pending.text,
                 message=pending.recovery_message or self._message,
                 paste_outcome=pending.paste_outcome,
                 copy_state=pending.copy_state,
                 capture_notice=pending.capture_notice,
+                transferring=pending.transferring,
+                popup_destination=pending.target.popup is not None,
             )
         return None
 

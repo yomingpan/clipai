@@ -84,7 +84,7 @@ class WorkflowAttentionPresenter(Protocol):
 
 
 class EntryPanelPresenter(Protocol):
-    def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> None: ...
+    def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> bool | None: ...
 
     def transition_entry_panel_to_popup(
         self,

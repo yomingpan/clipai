@@ -435,7 +435,10 @@ def _decode_event(line: str) -> VoiceEngineEvent | None:
             sequence = int(payload["sequence"])
         except (KeyError, TypeError, ValueError):
             return None
-        return VoiceEngineFinalSegment(capture_id, sequence, str(payload.get("text") or ""))
+        return VoiceEngineFinalSegment(
+            capture_id, sequence, str(payload.get("text") or ""),
+            promoted_interim=payload.get("promoted_interim") is True,
+        )
     if kind == "ended":
         return VoiceEngineEnded(capture_id)
     if kind == "failed":

@@ -4,9 +4,10 @@ from ClipAI.app.runtime_voice_input import VoiceInputRuntimeModule
 from ClipAI.app.runtime_workflows import VoiceCaptureAdmission
 from ClipAI.core.commands import ShortcutPressInvoked
 from ClipAI.core.commands import DisableVoiceInput, EnableVoiceInput, OpenVoiceSetup, OpenVoicePermissionSettings, RetryVoiceInputSetup, SetVoiceLanguage, ShortcutPressEnded, ShortcutPressStarted, StartPopupVoiceCapture, StopVoiceCapture, VoiceCaptureCountdownTick, VoiceCaptureCountdownTickForCapture, VoiceCaptureHoldElapsed, VoiceCaptureWatchdogExpired, VoiceDisablePreferenceSaved, VoiceDisableShutdownCompleted, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoiceSilenceWatchdogExpired
-from ClipAI.core.models import ControlSurfaceRef, InlineOrigin, PasteOutcome, PasteTarget, ShortcutPressId
+from ClipAI.core.models import ControlSurfaceRef, InlineOrigin, ModifierHoldId, PasteOutcome, PasteTarget, ShortcutPressId
 from ClipAI.core.state import SessionSnapshot, SessionStatus
 from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCapturePhase, VoiceDisableId, VoiceDraftTarget, VoiceEngineEnded, VoiceEngineFinalSegment, VoiceEngineListening, VoiceEngineSetupBlocked, VoiceFollowUpTarget, VoiceLanguage, VoiceLanguageChangeId, VoiceSetupId
+from ClipAI.core.voice import PopupDictationTarget, VoiceEngineInterim
 from ClipAI.services.voice_input import CancelInlinePaste, DiscardInlineDictation, VoiceInputController
 from ClipAI.core.commands import VoiceFinalizeWatchdogExpired
 from ClipAI.core.commands import CancelInlineDictation, CopyInlineDictation, DismissInlineDictationTerminal, ToggleInlineDictation, ConfirmInlineDictation, InlineDictationCopyCompleted, InlineDictationRefineSettled, InlineDictationRefineCancelAccepted, PasteOperationCompleted
@@ -265,6 +266,80 @@ def test_pending_inline_shortcut_selects_raw_without_restarting_capture():
     assert engine.calls == calls
     assert len(requested) == 1
     assert requested[0][2] is False
+
+
+def test_left_alt_transfer_waits_for_final_text_and_never_pastes():
+    controller, engine, presenter = VoiceInputController(enabled=True), Engine(), InlinePresenter()
+    panels, pastes = [], []
+    runtime = VoiceInputRuntimeModule(
+        controller=controller, engine=engine, workflows=Workflows(),
+        paste_target_reader=lambda: PasteTarget("hwnd:1", 1, "Editor", "", 1),
+        inline_presenter=presenter, paste_inline=lambda *args: pastes.append(args),
+        open_dictation_panel=lambda hold, text: panels.append((hold, text)) or True,
+    )
+    assert runtime.handle(ToggleInlineDictation())
+    capture = controller.active_inline_capture_id()
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineListening(capture)))
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineInterim(capture, "temporary")))
+    assert runtime.transfer_inline_to_entry_panel(ModifierHoldId(1))
+    assert presenter.projections[-1].transferring
+    assert not runtime.transfer_inline_to_entry_panel(ModifierHoldId(1))
+    assert engine.calls[-1] == ("stop", capture)
+    assert not panels
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "final words")))
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 1, "temporary", promoted_interim=True)))
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
+    assert panels == [(ModifierHoldId(1), "final words")]
+    assert not pastes
+
+
+def test_right_alt_uses_frozen_popup_destination_for_raw_and_refined_text():
+    controller, engine = VoiceInputController(enabled=True), Engine()
+    target = PopupDictationTarget("result-workflow", "follow_up", "field-1", "ab", 1, 1)
+    deliveries, refinement, probes = [], [], []
+    runtime = VoiceInputRuntimeModule(
+        controller=controller, engine=engine, workflows=FollowUpWorkflows(),
+        focused_surface_reader=lambda: ControlSurfaceRef("result-workflow", "workflow"),
+        paste_target_reader=lambda: probes.append("external"),
+        freeze_popup_dictation=lambda _admission: target,
+        insert_popup_dictation=lambda field, text: deliveries.append((field, text)) or True,
+        paste_inline=lambda *args: refinement.append(args) or True,
+    )
+    for press_type in ("short", "long"):
+        assert runtime.toggle_inline_dictation()
+        capture = controller.active_inline_capture_id()
+        assert not runtime.transfer_inline_to_entry_panel(ModifierHoldId(1))
+        assert runtime.toggle_inline_dictation(press_type)
+        runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "raw")))
+        runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
+    assert deliveries == [(target, "raw")]
+    assert len(refinement) == 1
+    raw, paste_target, refine, interaction_id, operation_id = refinement[0]
+    assert (raw, paste_target, refine) == ("raw", None, True)
+    runtime.handle(InlineDictationRefineSettled(interaction_id, "refined", False, operation_id))
+    assert deliveries == [(target, "raw"), (target, "refined")]
+    assert not probes
+
+
+def test_transfer_with_only_interim_text_keeps_copy_recovery_without_admitting_a_panel():
+    controller, engine, presenter = VoiceInputController(enabled=True), Engine(), InlinePresenter()
+    panels, pastes = [], []
+    runtime = VoiceInputRuntimeModule(
+        controller=controller, engine=engine, workflows=Workflows(),
+        paste_target_reader=lambda: PasteTarget("hwnd:1", 1, "Editor", "", 1),
+        inline_presenter=presenter, paste_inline=lambda *args: pastes.append(args),
+        open_dictation_panel=lambda *args: panels.append(args) or True,
+    )
+    assert runtime.handle(ToggleInlineDictation())
+    capture = controller.active_inline_capture_id()
+    assert runtime.transfer_inline_to_entry_panel(ModifierHoldId(1))
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineFinalSegment(capture, 0, "interim", promoted_interim=True)))
+    runtime.handle(VoiceEngineEventReceived(VoiceEngineEnded(capture)))
+    assert not runtime.handle(ToggleInlineDictation())
+    assert presenter.projections[-1].phase == "recovery"
+    assert presenter.projections[-1].text == "interim"
+    assert not panels and not pastes
 
 
 def test_inline_target_is_frozen_at_start_and_choice_shortcut_delivers_without_restart():

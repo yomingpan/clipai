@@ -13,7 +13,7 @@ from ClipAI.core.errors import InputError, PersonalStyleUnavailableError
 from ClipAI.core.models import ActionAdmissionOrigin, ActionInvocation, ActionStartAdmission, ControlSurfaceRef, EntryActionRef, InputDocument, InputTarget, InterruptibleOperationRef, PasteTarget, PersonalStyleProfile, PressType, ResultRoute, WorkflowAttention
 from ClipAI.core.ports import ApplicationView, OperationTracker, UserNotifier, VoiceCaptureContextReader, WorkflowAttentionPresenter, WorkflowContextReader
 from ClipAI.core.state import CancellationToken, SessionSnapshot, SessionStatus
-from ClipAI.core.voice import VoiceCaptureAdmission, VoiceCaptureIntent, VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget, VoiceOrigin
+from ClipAI.core.voice import PopupDictationTarget, VoiceCaptureAdmission, VoiceCaptureIntent, VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget, VoiceOrigin
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.execute_action import ActionExecutor
 from ClipAI.services.follow_up_continuation import CONTEXTUAL_QUESTION_ACTION_ID, FollowUpContinuation, VOICE_DRAFT_FOLLOW_UP_ACTION_ID
@@ -210,6 +210,9 @@ class WorkflowRuntimeModule:
     def voice_capture_presentation(self, workflow_id: str) -> WorkflowPresentation | None:
         record = self._records.get(workflow_id)
         return record.presentation if record is not None else None
+
+    def accepts_inline_insertion(self, target: PopupDictationTarget) -> bool:
+        return VoiceCaptureAdmissionPolicy(self).accepts_inline_insertion(target)
 
     def voice_capture_visible_workflow(self) -> tuple[str, SessionSnapshot] | None:
         visible = self._visible_record()
@@ -676,7 +679,7 @@ class WorkflowRuntimeModule:
             previous.displayed_step_index >= 0
             and previous.steps[previous.displayed_step_index].action_id == CONTEXTUAL_QUESTION_ACTION_ID
             and previous.contextual_source_text
-            and previous.contextual_source_kind in {"selection", "clipboard"}
+            and previous.contextual_source_kind in {"selection", "clipboard", "voice_transcript"}
         ):
             continuation = FollowUpContinuation.for_contextual_question(
                 command.text.strip(),
@@ -874,7 +877,7 @@ class WorkflowRuntimeModule:
             if not record.controller.can_open_question_composer:
                 return "目前內容還不能提問，請等處理完成。"
             return ""
-        if document.image is not None or document.source not in {"selection", "clipboard"} or not document.text.strip():
+        if document.image is not None or document.source not in {"selection", "clipboard", "voice_transcript"} or not document.text.strip():
             return "找不到可用的文字內容。"
         if len(document.text) > CONTEXTUAL_SOURCE_MAX_CHARS:
             return "這段內容太長，請縮小選取範圍後再試一次。"
@@ -1049,7 +1052,7 @@ class WorkflowRuntimeModule:
         if (
             snapshot.status is not SessionStatus.CONTEXT_QUESTION
             or not snapshot.contextual_source_text
-            or snapshot.contextual_source_kind not in {"selection", "clipboard"}
+            or snapshot.contextual_source_kind not in {"selection", "clipboard", "voice_transcript"}
         ):
             return
         continuation = FollowUpContinuation.for_contextual_question(

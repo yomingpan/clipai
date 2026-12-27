@@ -52,6 +52,11 @@ Only a completion matching both Panel lifecycle ID and preparation ID may publis
 the frozen input. Action selection resolves only that immutable bundle and never
 reads selection, clipboard or foreground state.
 
+External Inline Dictation can transfer its canonical transcript after the
+matching capture settles. The transcript is the entire prepared input. It
+supports text Actions and the contextual question entry without a new source
+probe.
+
 `Esc` always emits `CloseEntryPanel`, immediately closes any page and cancels
 matching preparation. `EntryPanelBack` is a distinct typed intent: the left
 header control and `Ctrl+Z` navigate More → scene → root; Back at root is a

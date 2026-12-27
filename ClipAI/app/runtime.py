@@ -269,6 +269,14 @@ class AppRuntime:
         elif isinstance(command, _ENTRY_PANEL_COMMANDS):
             if (
                 isinstance(command, OpenUnifiedEntryPanel)
+                and command.hold_id is not None
+                and self._entry_panel_module is not None
+                and self._voice_input_module is not None
+                and self._voice_input_module.transfer_inline_to_entry_panel(command.hold_id)
+            ):
+                return
+            if (
+                isinstance(command, OpenUnifiedEntryPanel)
                 and self._voice_input_module is not None
                 and not self._voice_input_module.admit_entry_panel_open()
             ):

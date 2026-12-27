@@ -2017,6 +2017,10 @@ class BaseResultSurface:
         self._back_button = self.add_action_slot("back", "←", None, width=24, tooltip="Previous result (Ctrl + Z)")
         self._back_button.pack_forget()
         self.standard_actions = StandardResultActions(self)
+        self._edit_button = self.add_action_slot(
+            "edit", "編輯", None, width=36, icon=False, tooltip="編輯（Ctrl+Enter）",
+        )
+        self._edit_button.pack_forget()
         self.voice_input_button = _VoiceWaveIndicator(
             self.actions,
             lifecycle=self.dialog.lifecycle,
@@ -2074,6 +2078,7 @@ class BaseResultSurface:
             border_spacing=0,
             corner_radius=0,
             wrap="word",
+            exportselection=False,
             font=ctk.CTkFont(family=TC_FONT_FAMILY, size=POPUP_FONT_SIZES["content"]),
             text_color=CONTENT_COLOR,
             scrollbar_button_color="#4A4A4A",
@@ -2257,6 +2262,7 @@ class BaseResultSurface:
         self.follow_entry = ctk.CTkEntry(
             self.follow_row,
             placeholder_text="想知道什麼？",
+            exportselection=False,
             height=30,
             corner_radius=9,
             border_width=1,
@@ -2757,6 +2763,70 @@ class BaseResultSurface:
             pass
         self.content_text.bind("<<Modified>>", self._notify_editable_content_changed)
 
+    def configure_edit_action(self, command: Callable[[], None] | None, *, editing: bool = False) -> None:
+        button = self._edit_button
+        if command is None:
+            button.pack_forget()
+            self._action_tooltips["edit"]._hide()
+            return
+        label = "閱讀" if editing else "編輯"
+        button.configure(text=label, command=command)
+        self.set_action_tooltip("edit", f"{label}（Ctrl+Enter）")
+        if not button.winfo_manager():
+            button.pack(side="left", padx=(0, 5), before=self._overflow_button)
+
+    @property
+    def body_editable(self) -> bool:
+        return self.content_text._textbox.cget("state") == "normal"
+
+    def body_editor_focused(self) -> bool:
+        textbox = self.content_text._textbox
+        return self.body_editable and textbox.focus_displayof() is textbox
+
+    def begin_result_editing(self, on_changed: Callable[[str], None]) -> None:
+        widget = self.content_text
+        content = self._rendered_content
+        start, end = self.selection_range()
+        caret = len(strip_display_break_hint_boundaries(widget.get("1.0", "insert"), trailing=True))
+        top = len(strip_display_break_hint_boundaries(widget.get("1.0", "@0,0"), trailing=True))
+        if content.selection_segments:
+            start, end, caret, top = (
+                len(content.project_selection(0, offset)) for offset in (start, end, caret, top)
+            )
+        self.set_editable_content(content.canonical_text, on_changed, caret_offset=caret)
+        if start != end:
+            widget.tag_add("sel", f"1.0 + {start} chars", f"1.0 + {end} chars")
+        widget.update_idletasks()
+        widget.yview(f"1.0 + {top} chars")
+        self.dialog.lifecycle.focus(widget)
+
+    def insert_body_dictation(self, start: int, end: int, text: str) -> None:
+        widget = self.content_text._textbox
+        first, last = f"1.0 + {start} chars", f"1.0 + {end} chars"
+        widget.replace(first, last, text, ("body",))
+
+    def follow_up_selection(self) -> tuple[int, int]:
+        entry = self.follow_entry
+        try:
+            start, end = entry.index("sel.first"), entry.index("sel.last")
+        except tk.TclError:
+            start = end = entry.index("insert")
+        text = entry.get()
+        tcl = entry._entry.tk
+        return (
+            len(tcl.call("string", "range", text, 0, start - 1)),
+            len(tcl.call("string", "range", text, 0, end - 1)),
+        )
+
+    def insert_follow_up_dictation(self, start: int, end: int, text: str) -> None:
+        entry = self.follow_entry
+        original = entry.get()
+        tcl = entry._entry.tk
+        first = int(tcl.call("string", "length", original[:start]))
+        last = int(tcl.call("string", "length", original[:end]))
+        entry.delete(first, last)
+        entry.insert(first, text)
+
     def set_voice_draft_editing(self, editing: bool) -> None:
         """Switch the rendered Voice Draft between editable and reading presentation."""
         if editing:
@@ -2776,10 +2846,16 @@ class BaseResultSurface:
             canonical = strip_display_break_hints(raw)
             if raw == canonical:
                 return
+            start, end = self.selection_range()
+            scroll = self.content_text.yview()[0]
             caret = len(strip_display_break_hints(self.content_text.get("1.0", "insert")))
             self.content_text.delete("1.0", "end")
             self.content_text.insert("1.0", canonical, "body")
             self.content_text.mark_set("insert", f"1.0 + {min(caret, len(canonical))} chars")
+            if start != end:
+                self.content_text.tag_add("sel", f"1.0 + {start} chars", f"1.0 + {end} chars")
+            self.content_text.update_idletasks()
+            self.content_text.yview_moveto(scroll)
             self.content_text.edit_modified(False)
         except (tk.TclError, AttributeError):
             return
@@ -2816,8 +2892,8 @@ class BaseResultSurface:
                 return (0, 0)
         try:
             return (
-                len(strip_display_break_hints(self.content_text.get("1.0", start))),
-                len(strip_display_break_hints(self.content_text.get("1.0", end))),
+                len(strip_display_break_hint_boundaries(self.content_text.get("1.0", start), trailing=True)),
+                len(strip_display_break_hint_boundaries(self.content_text.get("1.0", end), trailing=True)),
             )
         except (tk.TclError, AttributeError):
             return (0, 0)

@@ -59,3 +59,14 @@ def test_shortcut_uses_raw_foreground_identity_before_visible_policy() -> None:
     env.foreground = "other"
     policy = VoiceCaptureAdmissionPolicy(env)
     assert policy.decide(VoiceCaptureIntent("shortcut", focused_surface=ControlSurfaceRef("panel", "entry_panel"))) == VoiceCaptureAdmission("rejected", message="Close the active ClipAI window, then try again.")
+
+
+def test_popup_inline_targets_editor_or_follow_up_and_shares_provider_gate() -> None:
+    env = Environment(snapshot(SessionStatus.COMPLETED, available_actions=("follow_up",), displayed_step_index=0))
+    policy = VoiceCaptureAdmissionPolicy(env)
+    intent = VoiceCaptureIntent("inline", workflow_id="workflow-1", focused_surface=ControlSurfaceRef("workflow-1", "workflow"))
+    assert policy.decide(intent).kind == "follow_up"
+    env.context = VoiceCaptureSurfaceContext("workflow-1", follow_up_requested=True, inline_body_focused=True)
+    assert policy.decide(intent).kind == "popup_editor"
+    env.state = snapshot(SessionStatus.REQUESTING_PROVIDER, available_actions=("follow_up",))
+    assert policy.decide(intent).kind == "rejected"

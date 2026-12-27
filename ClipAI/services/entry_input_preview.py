@@ -28,6 +28,8 @@ def build_entry_input_preview(
     *,
     workflow_selection: bool = False,
 ) -> EntryInputSourcePreview:
+    if prepared.voice_document is not None:
+        return EntryInputSourcePreview("voice_transcript", _compact(prepared.voice_document.text))
     workflow = prepared.workflow_document
     if workflow is not None:
         return EntryInputSourcePreview(

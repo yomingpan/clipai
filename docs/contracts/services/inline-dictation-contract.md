@@ -33,6 +33,20 @@ evidence that its first frame was visible, and Paste Dispatch is not insertion.
 
 ## User journeys
 
+While a Popup has confirmed focus, solo Right Alt uses Workflow capture
+admission. A focused body editor receives the dictation at its frozen selection
+or caret. An eligible read-only answer opens the existing follow-up composer
+and freezes its insertion range. The matching field identity and draft text
+must still be valid on delivery. The Popup adapter inserts the settled text
+locally. Follow-up still requires explicit Enter or Send. Raw, refinement,
+automatic-stop choice and recovery share the existing Inline controller.
+
+During external Inline capture, the existing solo Left Alt 500 ms hold requests
+transfer to the Entry Panel and stops recognition. The matching capture owns
+this decision until settlement. Only its successful canonical transcript opens
+the Panel as frozen input. An unsuccessful handoff preserves available text for
+explicit recovery. The transfer does not authorize Paste or Action execution.
+
 | Mode and intent | Observable journey | Required outcome |
 | --- | --- | --- |
 | Either mode, idle short or long | Freeze the external target and begin capture on release. | No delivery intent from the start gesture or timer. |

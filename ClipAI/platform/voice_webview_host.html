@@ -52,7 +52,7 @@
     stopTracks(item.stream);
     window.pywebview.api.hide();
     if (item.lastInterim && !item.cancelled) {
-      emit({kind: "final", capture_id: item.id, sequence: item.sequence++, text: item.lastInterim});
+      emit({kind: "final", capture_id: item.id, sequence: item.sequence++, text: item.lastInterim, promoted_interim: true});
     }
     item.lastInterim = "";
     if (failure) emit({kind: "failed", capture_id: item.id, failure, ...(detail ? {detail} : {})});

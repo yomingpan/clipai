@@ -79,7 +79,7 @@ class WorkflowController:
             if (
                 self._snapshot.contextual_source_capture_id != capture_id
                 or self._context_capture_token.is_cancelled
-                or document.source not in {"selection", "clipboard"}
+                or document.source not in {"selection", "clipboard", "voice_transcript"}
             ):
                 return None
             if len(document.text) > CONTEXTUAL_SOURCE_MAX_CHARS:
@@ -346,7 +346,7 @@ class WorkflowController:
             if (
                 action.id == "contextual_question"
                 and self._snapshot.contextual_source_text
-                and self._snapshot.contextual_source_kind in {"selection", "clipboard"}
+                and self._snapshot.contextual_source_kind in {"selection", "clipboard", "voice_transcript"}
             ):
                 source_preview = _source_preview(InputDocument(
                     self._snapshot.contextual_source_text,

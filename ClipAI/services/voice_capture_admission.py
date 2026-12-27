@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Protocol
 
 from ClipAI.core.state import SessionSnapshot, SessionStatus
-from ClipAI.core.voice import VoiceCaptureAdmission, VoiceCaptureIntent, VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget
+from ClipAI.core.voice import PopupDictationTarget, VoiceCaptureAdmission, VoiceCaptureIntent, VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget
+from ClipAI.core.workflow_view_projection import displayed_step_id
 
 
 class VoiceCaptureEnvironment(Protocol):
@@ -26,10 +27,15 @@ class VoiceCaptureAdmissionPolicy:
 
     def decide(self, intent: VoiceCaptureIntent) -> VoiceCaptureAdmission:
         env = self._environment
-        if intent.trigger == "popup":
+        if intent.trigger in {"popup", "inline"}:
             workflow_id = intent.workflow_id
             if workflow_id is None:
                 return VoiceCaptureAdmission("rejected")
+            if intent.trigger == "inline" and (
+                intent.focused_surface is None or intent.focused_surface.kind != "workflow"
+                or intent.focused_surface.surface_id != workflow_id
+            ):
+                return VoiceCaptureAdmission("rejected", workflow_id=workflow_id)
             if env.voice_capture_presentation(workflow_id) != "visible":
                 return VoiceCaptureAdmission("rejected", workflow_id=workflow_id)
             snapshot = env.voice_capture_snapshot(workflow_id)
@@ -47,6 +53,34 @@ class VoiceCaptureAdmissionPolicy:
                 return VoiceCaptureAdmission("voice_review", workflow_id=intent.focused_surface.surface_id, target=target)
         return VoiceCaptureAdmission("create")
 
+    def accepts_inline_insertion(self, target: PopupDictationTarget) -> bool:
+        env = self._environment
+        snapshot = env.voice_capture_snapshot(target.workflow_id)
+        if (
+            env.voice_capture_presentation(target.workflow_id) != "visible"
+            or snapshot is None or self._provider_active(snapshot)
+            or displayed_step_id(snapshot) != target.step_id
+        ):
+            return False
+        if target.draft_revision is not None:
+            return (
+                snapshot.status is SessionStatus.VOICE_REVIEW and snapshot.voice_origin is not None
+                and snapshot.voice_origin.revision == target.draft_revision
+            )
+        return snapshot.status in {
+            SessionStatus.COMPLETED, SessionStatus.CONTEXT_QUESTION, SessionStatus.VOICE_REVIEW,
+            SessionStatus.FAILED, SessionStatus.STOPPED,
+        }
+
+    @staticmethod
+    def _provider_active(snapshot: SessionSnapshot) -> bool:
+        return snapshot.active_invocation_id is not None or snapshot.status in {
+            SessionStatus.READING_INPUT,
+            SessionStatus.PREPARING_REQUEST,
+            SessionStatus.REQUESTING_PROVIDER,
+            SessionStatus.PROCESSING_RESULT,
+        }
+
     def _for_visible(self, intent: VoiceCaptureIntent, workflow_id: str, snapshot: SessionSnapshot) -> VoiceCaptureAdmission:
         env = self._environment
         shortcut = intent.trigger == "shortcut"
@@ -60,15 +94,17 @@ class VoiceCaptureAdmissionPolicy:
             assert focused_surface is not None
             if focused_surface.kind != "workflow" or focused_surface.surface_id != workflow_id:
                 return VoiceCaptureAdmission("rejected", workflow_id=workflow_id, message="請先點選目前的 ClipAI 視窗再使用語音輸入。")
-        provider_active = snapshot.active_invocation_id is not None or snapshot.status in {
-            SessionStatus.READING_INPUT,
-            SessionStatus.PREPARING_REQUEST,
-            SessionStatus.REQUESTING_PROVIDER,
-            SessionStatus.PROCESSING_RESULT,
-        }
-        if provider_active:
+        if self._provider_active(snapshot):
             return VoiceCaptureAdmission("rejected", workflow_id=workflow_id, message="AI 正在回答，完成後再追問。" if shortcut else "")
         context = env.voice_capture_surface_context(workflow_id)
+        if intent.trigger == "inline":
+            if context is not None and context.inline_body_focused and snapshot.status in {
+                SessionStatus.VOICE_REVIEW, SessionStatus.COMPLETED,
+            }:
+                return VoiceCaptureAdmission("popup_editor", workflow_id=workflow_id)
+            if snapshot.status is SessionStatus.VOICE_REVIEW:
+                kind = "follow_up" if context is not None and context.follow_up_requested else "popup_editor"
+                return VoiceCaptureAdmission(kind, workflow_id=workflow_id)
         if shortcut and context is not None and context.follow_up_requested:
             return VoiceCaptureAdmission("follow_up", workflow_id=workflow_id, target=VoiceFollowUpTarget(workflow_id))
         if snapshot.status is SessionStatus.VOICE_REVIEW:

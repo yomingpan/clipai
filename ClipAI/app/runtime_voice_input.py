@@ -12,12 +12,12 @@ from ClipAI.app.voice_capture_timing import VoiceCaptureTiming
 from ClipAI.app.runtime_workflows import VoiceCaptureIntent, WorkflowRuntimeModule
 from ClipAI.core.commands import CancelInlineDictation, CopyInlineDictation, DismissInlineDictationTerminal, ToggleInlineDictation, ConfirmInlineDictation, InlineDictationCopyCompleted, InlineDictationRefineSettled, InlineDictationRefineCancelAccepted, InlineDictationRefineCancelTimedOut, PasteOperationCompleted, VoiceFinalizeWatchdogExpired
 from ClipAI.core.commands import CancelVoiceCapture, DisableVoiceInput, EnableVoiceInput, OpenVoicePermissionSettings, OpenVoiceSetup, RetryVoiceInputSetup, SetVoiceLanguage, ShortcutPressEnded, ShortcutPressInvoked, ShortcutPressStarted, StartPopupVoiceCapture, StopVoiceCapture, UpdateVoiceDraft, VoiceCaptureCountdownTick, VoiceCaptureCountdownTickForCapture, VoiceCaptureHoldElapsed, VoiceCaptureTimeout, VoiceCaptureWatchdogExpired, VoiceDisableShutdownCompleted, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved, VoiceSilenceWatchdogExpired
-from ClipAI.core.models import ControlSurfaceRef, InlineInputMode, InlineOrigin, PasteTarget, PressType, ShortcutPressId
+from ClipAI.core.models import ControlSurfaceRef, InlineInputMode, InlineOrigin, ModifierHoldId, PasteTarget, PressType, ShortcutPressId
 from ClipAI.core.ports import InlineDictationPresenter, UserNotifier, VoiceInputEngine, VoiceSetupPresenter
-from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCaptureAdmission, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureTarget, VoiceDraftTarget, VoiceInlineTarget, VoiceEngineListening, VoiceEngineEnded, VoiceEngineSetupFailed, VoiceLanguageChangeId, VoiceProjection, VoiceTransportFailure
+from ClipAI.core.voice import PopupDictationTarget, VoiceCapabilityPhase, VoiceCaptureAdmission, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureTarget, VoiceDraftTarget, VoiceInlineTarget, VoiceEngineListening, VoiceEngineEnded, VoiceEngineSetupFailed, VoiceLanguageChangeId, VoiceProjection, VoiceTransportFailure
 from ClipAI.services.voice_input import CancelVoiceCapture as CancelVoiceCaptureEffect
 from ClipAI.services.voice_input import FinalizeVoiceDraft, FinalizeVoiceFollowUp, PersistVoiceDisabled, PersistVoiceEnabled, PersistVoiceLanguage, PrepareVoiceSetup, RestoreVoiceFollowUp, RestoreVoiceReview, ShutdownVoiceEngine, StartVoiceCapture, StopVoiceCapture as StopVoiceCaptureEffect, VoiceEffect, VoiceInputController, VoiceTransition
-from ClipAI.services.voice_input import CancelInlinePaste, CancelInlineRefinement, CopyInlineText, PasteInlineDictation, DiscardInlineDictation
+from ClipAI.services.voice_input import CancelInlinePaste, CancelInlineRefinement, CopyInlineText, DeliverPopupDictation, PasteInlineDictation, DiscardInlineDictation, TransferInlineDictation
 
 
 VOICE_MIC_HOLD_SECONDS = 0.18
@@ -70,10 +70,13 @@ class VoiceInputRuntimeModule:
         monotonic_clock: Callable[[], float] = time.monotonic,
         notifier: UserNotifier | None = None,
         inline_presenter: InlineDictationPresenter | None = None,
-        paste_inline: Callable[[str, PasteTarget, bool, str, str], bool | None] = lambda _text, _target, _refine, _interaction_id, _operation_id: None,
+        paste_inline: Callable[[str, PasteTarget | None, bool, str, str], bool | None] = lambda _text, _target, _refine, _interaction_id, _operation_id: None,
         cancel_inline_paste: Callable[[str], None] = lambda _operation_id: None,
         cancel_inline_refinement: Callable[[str], bool] = lambda _operation_id: False,
         copy_inline: Callable[[str, str, str], None] = lambda _text, _interaction_id, _operation_id: None,
+        open_dictation_panel: Callable[[ModifierHoldId, str], bool] = lambda _hold_id, _text: False,
+        freeze_popup_dictation: Callable[[VoiceCaptureAdmission], PopupDictationTarget | None] = lambda _admission: None,
+        insert_popup_dictation: Callable[[PopupDictationTarget, str], bool] = lambda _target, _text: False,
     ) -> None:
         self._controller = controller
         self._engine = engine
@@ -99,6 +102,9 @@ class VoiceInputRuntimeModule:
         self._cancel_inline_paste = cancel_inline_paste
         self._cancel_inline_refinement = cancel_inline_refinement
         self._copy_inline = copy_inline
+        self._open_dictation_panel = open_dictation_panel
+        self._freeze_popup_dictation = freeze_popup_dictation
+        self._insert_popup_dictation = insert_popup_dictation
         self._timing = VoiceCaptureTiming(watchdog_schedule, monotonic_clock, dispatch, controller.press_id_for_capture)
         self._pending_presses: dict[ShortcutPressId, VoiceCaptureTarget] = {}
         self._hold_timers: dict[ShortcutPressId, _CancellableTimer] = {}
@@ -117,6 +123,13 @@ class VoiceInputRuntimeModule:
             "Voice Input is active. Finish or cancel it before opening the Action panel."
         )
         return False
+
+    def transfer_inline_to_entry_panel(self, hold_id: ModifierHoldId) -> bool:
+        transition = self._controller.request_entry_panel_transfer(hold_id)
+        if transition.ignored:
+            return False
+        self._execute(transition)
+        return True
 
     def handle_shortcut_started(self, command: ShortcutPressStarted) -> bool:
         if self._controller.projection.capability in {VoiceCapabilityPhase.SETUP_REQUIRED, VoiceCapabilityPhase.DISABLED}:
@@ -239,12 +252,26 @@ class VoiceInputRuntimeModule:
                 _trace_inline("choice_shortcut", old_interaction_id or "", outcome=press_type)
                 self._execute(transition)
                 return True
-            target = self._capture_external_target()
+            popup_target = None
+            surface = self._focused_surface_reader()
+            if self._controller.projection.capture_id is not None or surface is not None and surface.kind != "workflow":
+                self._notify_shortcut_rejected("請先完成目前的操作，再開始聽寫。")
+                return False
+            if surface is not None:
+                admission = self._workflows.admit_voice_capture(
+                    VoiceCaptureIntent("inline", workflow_id=surface.surface_id, focused_surface=surface),
+                )
+                if admission.kind in {"popup_editor", "follow_up"} and self._controller.projection.capability is VoiceCapabilityPhase.READY:
+                    popup_target = self._freeze_popup_dictation(admission)
+                if popup_target is None:
+                    self._notify_shortcut_rejected(admission.message or "目前的 Popup 欄位無法使用聽寫。")
+                    return False
+            target = self._capture_external_target() if popup_target is None else None
             mode = self._inline_input_mode_reader()
             capture_id = VoiceCaptureId(f"inline-{uuid.uuid4().hex}")
             interaction_id = f"inline-interaction-{uuid.uuid4().hex}"
             transition = self._controller.request_capture(
-                capture_id, VoiceInlineTarget(interaction_id, target, mode)
+                capture_id, VoiceInlineTarget(interaction_id, target, mode, popup_target)
             )
             if not transition.ignored and self._inline_presenter is not None:
                 self._inline_presenter.open_inline_dictation(interaction_id, mode)
@@ -524,10 +551,16 @@ class VoiceInputRuntimeModule:
             controller = self._workflows.controller_for(effect.target.workflow_id)
             if controller is not None:
                 controller.restore_voice_review(effect.target, effect.message)
-        elif isinstance(effect, PasteInlineDictation):
+        elif isinstance(effect, DeliverPopupDictation) and not effect.refine:
+            inserted = self._insert_popup_dictation(effect.target, effect.text)
+            self._execute(self._controller.complete_popup_dictation(
+                effect.interaction_id, effect.operation_id, inserted,
+            ))
+        elif isinstance(effect, (PasteInlineDictation, DeliverPopupDictation)):
             _trace_inline("refine_requested" if effect.refine else "paste_requested", effect.interaction_id,
                           operation_id=effect.operation_id)
-            admitted = self._paste_inline(effect.text, effect.target, effect.refine, effect.interaction_id, effect.operation_id)
+            target = effect.target if isinstance(effect, PasteInlineDictation) else None
+            admitted = self._paste_inline(effect.text, target, effect.refine, effect.interaction_id, effect.operation_id)
             if effect.refine and admitted:
                 _trace_inline("refine_admitted", effect.interaction_id, operation_id=effect.operation_id)
                 transition = self._controller.accept_inline_refinement_admission(effect.interaction_id, effect.operation_id)
@@ -546,6 +579,15 @@ class VoiceInputRuntimeModule:
             self._cancel_inline_paste(effect.operation_id)
         elif isinstance(effect, CopyInlineText):
             self._copy_inline(effect.text, effect.interaction_id, effect.operation_id)
+        elif isinstance(effect, TransferInlineDictation):
+            try:
+                opened = self._open_dictation_panel(effect.hold_id, effect.text)
+            except Exception:
+                logging.getLogger(__name__).warning("Could not open dictation Action panel")
+                opened = False
+            settlement = self._controller.complete_entry_panel_transfer(effect.interaction_id, opened)
+            if not settlement.ignored:
+                self._execute(settlement)
         elif isinstance(effect, DiscardInlineDictation):
             _trace_inline("discard_terminal", effect.interaction_id, outcome="failed" if effect.message else "discarded")
         elif isinstance(effect, FinalizeVoiceDraft):

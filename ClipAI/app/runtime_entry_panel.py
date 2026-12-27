@@ -24,6 +24,7 @@ from ClipAI.core.models import (
     ExternalWindowWaitPolicy,
     ExternalWindowActivationOutcome,
     InputTarget,
+    InputDocument,
     ModifierHoldId,
     PreparedInput,
     PressType,
@@ -126,7 +127,25 @@ class EntryPanelRuntimeModule:
     def active_hold_id(self) -> ModifierHoldId | None:
         return self._hold_id
 
-    def open(self, hold_id: ModifierHoldId | None = None) -> EntryPanelSnapshot:
+    def open_from_dictation(self, hold_id: ModifierHoldId, text: str) -> bool:
+        if self._coordinator.snapshot is not None or not text.strip():
+            return False
+        prepared = PreparedInput(voice_document=InputDocument(text, "voice_transcript"))
+        try:
+            self.open(hold_id, prepared_dictation=prepared)
+        except Exception:
+            logger.warning("Dictation panel presentation failed")
+            snapshot = self._coordinator.snapshot
+            if snapshot is not None:
+                self.close(snapshot.panel_id)
+        return self._coordinator.snapshot is not None
+
+    def open(
+        self,
+        hold_id: ModifierHoldId | None = None,
+        *,
+        prepared_dictation: PreparedInput | None = None,
+    ) -> EntryPanelSnapshot:
         current = self._coordinator.snapshot
         if current is not None:
             self._hold_id = hold_id
@@ -135,7 +154,10 @@ class EntryPanelRuntimeModule:
         self._hold_id = hold_id
         workflow_id = self._workflows.foreground_workflow_id
         workflow_context: ActiveWorkflowContext | None = None
-        if workflow_id is not None:
+        if prepared_dictation is not None:
+            self._source = None
+            self._workflow_selection = False
+        elif workflow_id is not None:
             self._source = EntryPanelSource("workflow", workflow_id=workflow_id)
             workflow_context = self._workflow_context_reader(workflow_id)
             self._workflow_selection = bool(
@@ -164,6 +186,13 @@ class EntryPanelRuntimeModule:
             source_preview=EntryInputSourcePreview("preparing"),
             numeric_hint=self._consume_numeric_hint(),
         )
+        if prepared_dictation is not None:
+            presented = self._complete_preparation(EntryPanelInputPreparationCompleted(
+                panel_id, preparation_id, prepared_dictation,
+            ))
+            if presented is False:
+                self.close(panel_id)
+            return self._coordinator.snapshot or snapshot
         self._presenter.present_entry_panel(snapshot)
         source = self._source
         if source is None or source.kind == "unavailable":
@@ -383,7 +412,7 @@ class EntryPanelRuntimeModule:
     def _complete_preparation(
         self,
         command: EntryPanelInputPreparationCompleted,
-    ) -> None:
+    ) -> bool | None:
         current = self._coordinator.snapshot
         if (
             current is None
@@ -406,7 +435,7 @@ class EntryPanelRuntimeModule:
         )
         assert snapshot is not None
         self._refresh_question_availability()
-        self._presenter.present_entry_panel(self._coordinator.snapshot)
+        return self._presenter.present_entry_panel(self._coordinator.snapshot)
 
     def _fail_preparation(self, command: EntryPanelInputPreparationFailed) -> None:
         current = self._coordinator.snapshot

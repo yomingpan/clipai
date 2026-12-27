@@ -66,6 +66,10 @@ def _notice_card(view: InlineDictationView) -> tuple[str, str]:
     if view.phase == "cancel_unconfirmed":
         return "取消仍在確認", "尚未送出貼上。內容已保留，可先複製；Esc 可重試取消。"
     if view.phase == "recovery":
+        if view.popup_destination:
+            return "無法插入原欄位", "文字已保留，可複製後貼到需要的位置。"
+        if view.transferring:
+            return "無法開啟文字功能面板", "這次聽寫的文字已保留，可先複製。"
         if view.paste_outcome is None:
             return "找不到原輸入欄", "內容已保留。複製後，切回要輸入的位置手動貼上。"
         if view.paste_outcome.state == "cleanup_failed":
@@ -76,6 +80,8 @@ def _notice_card(view: InlineDictationView) -> tuple[str, str]:
     if view.phase == "closed" and not view.message:
         return "", ""
     if view.phase == "awaiting" and not view.allow_refine:
+        if view.popup_destination:
+            return "潤飾未完成", "原文已保留。短按右 Alt 插入原文，或先複製內容。"
         return "潤飾未完成", "原文已保留。短按右 Alt 貼上原文，或先複製內容。"
     notice = view.capture_notice
     if notice == "cancel_timeout":
@@ -104,6 +110,8 @@ def _notice_card(view: InlineDictationView) -> tuple[str, str]:
         return title, "這次沒有可送出的文字，請重新開始。"
     if view.phase == "closed":
         return "語音輸入未完成", "未送出貼上，請重新開始。"
+    if view.popup_destination:
+        return "辨識完成", "短按右 Alt 插入原文，長按可潤飾後插入。"
     return "辨識完成", "短按右 Alt 貼上原文，長按可潤飾後貼上。"
 
 
@@ -121,6 +129,8 @@ def project_inline_visuals(view: InlineDictationView, *, hover: str = "") -> Inl
         "closed": "未完成" if view.message else "已取消，沒有貼上",
         "settled": "已送出貼上，請確認原欄位",
     }[view.phase]
+    if view.transferring and view.phase == "finalizing":
+        status = "停止聽寫 · 準備文字功能…"
     cancelled = view.paste_outcome is not None and view.paste_outcome.state == "cancelled"
     done = view.paste_outcome is not None and view.paste_outcome.state == "dispatched_unconfirmed"
     failed = view.phase == "recovery" or view.phase == "closed" and bool(view.message)
@@ -137,11 +147,15 @@ def project_inline_visuals(view: InlineDictationView, *, hover: str = "") -> Inl
     if countdown is not None:
         status, center = f"剩 {countdown} 秒，將自動停止", str(countdown)
     if view.preview_refine:
-        status = "放開後潤飾貼上"
+        status = "放開後潤飾插入" if view.popup_destination else "放開後潤飾貼上"
+    if view.popup_destination and view.phase == "pasting":
+        status = "插入中…"
     status = {
         "cancel": "取消 (Esc)",
-        "raw": "直接貼上（短按右 Alt）",
-        "refine": "潤飾後貼上（長按右 Alt）" if view.allow_refine else "潤飾無法使用",
+        "raw": "插入原文（短按右 Alt）" if view.popup_destination else "直接貼上（短按右 Alt）",
+        "refine": (
+            "潤飾後插入（長按右 Alt）" if view.popup_destination else "潤飾後貼上（長按右 Alt）"
+        ) if view.allow_refine else "潤飾無法使用",
     }.get(hover, status)
     spinner = (
         "refine" if view.phase == "refining" else
