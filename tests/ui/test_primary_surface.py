@@ -528,3 +528,20 @@ def test_m0_failed_result_replacement_keeps_the_entry_panel_mounted() -> None:
     ]
     assert presenter._entry_panel_dialog is panel
     assert presenter._primary_entry_surface is transition
+
+
+def test_opacity_is_deduplicated_and_scoped_to_the_mounted_lease() -> None:
+    host, window, _native = make_host()
+    popup, panel = host.acquire(), host.acquire()
+    host.mount(popup, View())
+
+    host.set_opacity(popup, 75)
+    host.set_opacity(popup, 75)
+    assert host.replace(popup, panel, View())
+    host.set_opacity(popup, 60)
+    assert host.restore(panel)
+    host.set_opacity(popup, 90)
+
+    attrs = [event for event in window.events if isinstance(event, tuple) and event[0] == "attributes"]
+    alpha = [args[1] for _, args in attrs if args[0] == "-alpha"]
+    assert alpha == [0.75, 1.0, 0.9]

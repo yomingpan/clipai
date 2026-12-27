@@ -1614,6 +1614,8 @@ class BaseResultSurface:
         self._last_model: PopupPresentationModel | None = None
         self._clipboard_choice: Callable[[str], None] | None = None
         self._clipboard_confirmed_ids: set[str] = set()
+        self._keyboard_opacity_point: tuple[int, int] | None = None
+        self._content_menu_posting = False
         self._keyboard_confirm = KeyboardConfirmGate(
             key_down_reader=lambda: key_state_reader("enter") is not False,
         )
@@ -1640,6 +1642,41 @@ class BaseResultSurface:
             widget = getattr(widget, "master", None)
         return False
 
+    def note_opacity_keypress(self, _event=None) -> None:
+        if self.dialog.is_primary_content_mounted():
+            self._keyboard_opacity_point = self.dialog.root.winfo_pointerxy()
+
+    def update_popup_opacity(
+        self, percent: int, *, capturing: bool = False, owned_dialog: bool = False,
+    ) -> None:
+        dialog = self.dialog
+        if not dialog.is_primary_content_mounted():
+            return
+        host, lease = dialog.primary_surface_host, dialog.primary_surface_lease
+        if percent == 100 or capturing or owned_dialog or self._content_menu_posting:
+            host.set_opacity(lease, 100)
+            return
+        window = dialog.root
+        try:
+            x, y = point = window.winfo_pointerxy()
+            left, top = window.winfo_rootx(), window.winfo_rooty()
+            hovered = left <= x < left + window.winfo_width() and top <= y < top + window.winfo_height()
+            focused = window.focus_displayof()
+            focus_inside = focused is window or self._descendant(focused, self.root)
+            if not focus_inside or point != self._keyboard_opacity_point:
+                self._keyboard_opacity_point = None
+            editing = (
+                focus_inside
+                and isinstance(focused, (tk.Entry, tk.Text))
+                and focused.cget("state") == "normal"
+            )
+            menu_open = self._content_context_menu.winfo_ismapped()
+        except (KeyError, tk.TclError):
+            host.set_opacity(lease, 100)
+            return
+        clear = hovered or editing or menu_open or self._keyboard_opacity_point is not None
+        host.set_opacity(lease, 100 if clear else percent)
+
     def _refresh_keyboard_focus(self) -> None:
         try:
             focused = self.dialog.root.focus_get()
@@ -1650,8 +1687,9 @@ class BaseResultSurface:
 
     def _install_keyboard_confirm(self) -> None:
         tag = f"ClipAIRecoveryConfirm{id(self)}"
-        sequences = ("<KeyPress-Return>", "<KeyRelease-Return>", "<KeyPress-KP_Enter>", "<KeyRelease-KP_Enter>", "<FocusIn>", "<FocusOut>")
+        sequences = ("<KeyPress>", "<KeyPress-Return>", "<KeyRelease-Return>", "<KeyPress-KP_Enter>", "<KeyRelease-KP_Enter>", "<FocusIn>", "<FocusOut>")
         def press(event):
+            self.note_opacity_keypress(event)
             self._refresh_keyboard_focus()
             self._keyboard_confirm.press(state=event.state)
             return "break" if self._clipboard_available() else None
@@ -1689,7 +1727,14 @@ class BaseResultSurface:
 
         self.root.bind("<Destroy>", cleanup, add="+")
         for sequence in sequences:
-            callback = press if "KeyPress" in sequence else release if "KeyRelease" in sequence else focus_changed
+            if sequence == "<KeyPress>":
+                callback = self.note_opacity_keypress
+            elif "KeyPress" in sequence:
+                callback = press
+            elif "KeyRelease" in sequence:
+                callback = release
+            else:
+                callback = focus_changed
             commands.append((sequence, self.root.bind_class(tag, sequence, callback)))
 
         def attach(widget):
@@ -2883,8 +2928,13 @@ class BaseResultSurface:
             0,
             state="normal" if self.selected_text() is not None and self._content_context_copy is not None else "disabled",
         )
-        self._content_context_menu.tk_popup(event.x_root, event.y_root)
-        self._content_context_menu.grab_release()
+        self._content_menu_posting = True
+        try:
+            self.update_popup_opacity(100)
+            self._content_context_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._content_menu_posting = False
+            self._content_context_menu.grab_release()
         return "break"
 
     def bind_header_double_click(self, callback: Callable) -> None:

@@ -645,6 +645,17 @@ class GuidancePreferences:
     update_pending: bool = False
 
 
+POPUP_OPACITY_PRESETS = (60, 75, 90, 100)
+DEFAULT_POPUP_OPACITY = 75
+
+
+@dataclass(frozen=True)
+class PopupOpacityState:
+    percent: int = DEFAULT_POPUP_OPACITY
+    pending_percent: int | None = None
+    update_pending: bool = False
+
+
 @dataclass(frozen=True)
 class UserPreferences:
     first_use_hints_enabled: bool = False
@@ -656,6 +667,7 @@ class UserPreferences:
     inline_input_mode: InlineInputMode = "choice"
     entry_numeric_hint_count: int = 0
     learning_speed: SpeechSpeed | None = None
+    popup_opacity: int = DEFAULT_POPUP_OPACITY
 
 
 @dataclass(frozen=True)

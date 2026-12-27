@@ -2592,3 +2592,63 @@ def test_real_copy_button_previews_then_commits_once_and_cancels():
         for job in root.tk.call("after", "info"):
             root.after_cancel(job)
         root.destroy()
+
+
+@pytest.mark.integration
+def test_real_popup_alpha_tracks_hover_keyboard_editing_and_voice(monkeypatch) -> None:
+    import tkinter as tk
+
+    import customtkinter as ctk
+    from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceSpec
+
+    root = ctk.CTk()
+    root.withdraw()
+    host = None
+    try:
+        host = PrimarySurfaceHost(root, PrimarySurfaceSpec(PopupBounds(20, 20, 400, 336)), None)
+        dialog = BaseDialog(
+            title="Reading", width=400, height=336, show_on_create=False,
+            primary_surface_host=host, primary_surface_lease=host.acquire(),
+        )
+        surface = BaseResultSurface(dialog)
+        surface.set_content_chunks([("Reading sample", "body")])
+        dialog.show()
+        root.update()
+        window = host.window
+        x, y = window.winfo_rootx(), window.winfo_rooty()
+        pointer = [x - 5, y - 5]
+        monkeypatch.setattr(window, "winfo_pointerxy", lambda: tuple(pointer))
+        tk.Misc.focus_force(surface.content_text._textbox)
+        root.update()
+        focused = window.focus_displayof()
+
+        def render(**kwargs):
+            surface.update_popup_opacity(75, **kwargs)
+            return window.attributes("-alpha")
+
+        assert render() == 0.75
+        pointer[:] = [x + 15, y + 15]
+        assert render() == 1.0
+        pointer[:] = [x + 25, y + 100]
+        assert render() == 1.0
+        assert window.focus_displayof() is focused
+
+        pointer[:] = [x - 5, y - 5]
+        assert render() == 0.75
+        surface.content_text._textbox.event_generate("<KeyPress-a>")
+        root.update()
+        assert render() == 1.0
+        pointer[0] -= 1
+        assert render() == 0.75
+
+        surface.set_editable_content("Draft", lambda _text: None)
+        surface.set_voice_draft_editing(True)
+        assert render() == 1.0
+        surface.set_voice_draft_editing(False)
+        assert render(capturing=True) == 1.0
+        assert render(owned_dialog=True) == 1.0
+        assert render() == 0.75
+    finally:
+        if host is not None:
+            host.close()
+        root.destroy()

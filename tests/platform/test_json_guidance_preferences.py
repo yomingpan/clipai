@@ -77,6 +77,7 @@ def test_preferences_round_trip_with_schema_and_no_temporary_file(tmp_path) -> N
         "entry_panel_density": "detailed",
         "inline_input_mode": "choice",
         "entry_numeric_hint_count": 0,
+        "popup_opacity": 75,
     }
     assert list(path.parent.glob("*.tmp")) == []
 
@@ -152,3 +153,19 @@ def test_voice_preferences_round_trip_and_invalid_language_falls_back_to_v3_valu
 
     path.write_text('{"schema_version": 4, "first_use_hints_enabled": false, "seen_action_ids": [], "voice_input_enabled": true, "voice_language": "ja-JP"}', encoding="utf-8")
     assert store.load() == UserPreferences()
+
+
+def test_popup_opacity_round_trip_and_legacy_fallback(tmp_path):
+    path = tmp_path / "preferences.json"
+    store = JsonUserPreferencesStore(path)
+    store.save(UserPreferences(popup_opacity=60))
+
+    assert JsonUserPreferencesStore(path).load().popup_opacity == 60
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["popup_opacity"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert store.load().popup_opacity == 75
+
+    payload["popup_opacity"] = [60]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert store.load().popup_opacity == 75

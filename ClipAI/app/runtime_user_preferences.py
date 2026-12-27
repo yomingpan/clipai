@@ -15,9 +15,11 @@ from ClipAI.core.commands import (
     SpeechSpeedPreferencesCompleted,
     SetInlineInputMode,
     InlineInputModePreferencesCompleted,
+    SetPopupOpacity,
+    PopupOpacityPreferencesCompleted,
 )
 from ClipAI.core.models import EntryPanelDensity, InlineInputMode, SpeechSpeed, VoiceLanguagePreference
-from ClipAI.core.ports import GuidancePreferencesPresenter, InlineInputModePresenter, OperationTracker, SpeechSpeedPresenter, UserNotifier
+from ClipAI.core.ports import GuidancePreferencesPresenter, InlineInputModePresenter, OperationTracker, PopupOpacityPresenter, SpeechSpeedPresenter, UserNotifier
 from ClipAI.services.user_preferences import UserPreferencesCoordinator, UserPreferencesUpdate
 
 
@@ -31,6 +33,8 @@ UserPreferencesRuntimeCommand: TypeAlias = (
     | EntryPanelDensityPreferencesCompleted
     | SetInlineInputMode
     | InlineInputModePreferencesCompleted
+    | SetPopupOpacity
+    | PopupOpacityPreferencesCompleted
 )
 
 
@@ -47,6 +51,7 @@ class UserPreferencesRuntimeModule:
         popup_speed_presenter: SpeechSpeedPresenter | None = None,
         speech_speed_presenter: SpeechSpeedPresenter | None = None,
         inline_input_mode_presenter: InlineInputModePresenter | None = None,
+        popup_opacity_presenters: tuple[PopupOpacityPresenter, ...] = (),
         operation_tracker: OperationTracker | None = None,
         notifier: UserNotifier | None = None,
     ) -> None:
@@ -57,6 +62,7 @@ class UserPreferencesRuntimeModule:
         self._popup_speed_presenter = popup_speed_presenter
         self._speech_speed_presenter = speech_speed_presenter
         self._inline_input_mode_presenter = inline_input_mode_presenter
+        self._popup_opacity_presenters = popup_opacity_presenters
         self._operation_tracker = operation_tracker
         self._notifier = notifier
 
@@ -71,9 +77,22 @@ class UserPreferencesRuntimeModule:
             self._begin_preference("entry_panel_density", command.operation_id or uuid.uuid4().hex, density=command.density)
         elif isinstance(command, SetInlineInputMode):
             self._begin_preference("inline_input_mode", command.operation_id or uuid.uuid4().hex, inline_input_mode=command.mode)
-        elif isinstance(command, (GuidancePreferencesCompleted, SpeechSpeedPreferencesCompleted, EntryPanelDensityPreferencesCompleted, InlineInputModePreferencesCompleted)):
+        elif isinstance(command, SetPopupOpacity):
+            self._begin_popup_opacity(command)
+        elif isinstance(command, (GuidancePreferencesCompleted, SpeechSpeedPreferencesCompleted, EntryPanelDensityPreferencesCompleted, InlineInputModePreferencesCompleted, PopupOpacityPreferencesCompleted)):
             if self._user_preferences is not None:
                 self._project_preferences(self._user_preferences.complete(command.operation_id, command.error))
+
+    def _begin_popup_opacity(self, command: SetPopupOpacity) -> None:
+        preferences = self._user_preferences
+        if preferences is None:
+            return
+        operation_id = command.operation_id or uuid.uuid4().hex
+        update = preferences.begin_set_popup_opacity(command.percent, operation_id)
+        self._schedule_preference(
+            update, PopupOpacityPreferencesCompleted, "popup-opacity-preferences",
+            "Could not save Popup Opacity. The previous setting is still active.",
+        )
 
     def consume_entry_numeric_hint(self) -> bool:
         if self._user_preferences is None:
@@ -166,11 +185,6 @@ class UserPreferencesRuntimeModule:
             update = self._user_preferences.begin_set_inline_input_mode(inline_input_mode, operation_id)
         else:
             return
-        self._project_preferences(update)
-        if update.work is None:
-            return
-        user_preferences = self._user_preferences
-        work = update.work
         completion = (
             SpeechSpeedPreferencesCompleted
             if kind == "speech_speed"
@@ -190,17 +204,30 @@ class UserPreferencesRuntimeModule:
             else "無法儲存使用引導設定，請再試一次。"
         )
 
+        task_prefix = "speech-speed-preferences" if kind == "speech_speed" else "guidance-preferences"
+        return self._schedule_preference(update, completion, task_prefix, unexpected_error)
+
+    def _schedule_preference(
+        self,
+        update: UserPreferencesUpdate,
+        completion: Callable[[str, str], object],
+        task_prefix: str,
+        unexpected_error: str,
+    ) -> bool | None:
+        self._project_preferences(update)
+        work, preferences = update.work, self._user_preferences
+        if work is None or preferences is None:
+            return None
+
         def save() -> None:
-            error = user_preferences.execute(work)
-            self._enqueue(completion(operation_id, error))
+            self._enqueue(completion(work.operation_id, preferences.execute(work)))
 
         self._supervisor.submit(
-            f"{'speech-speed-preferences' if kind == 'speech_speed' else 'guidance-preferences'}:{operation_id}",
+            f"{task_prefix}:{work.operation_id}",
             save,
-            lambda _error: self._enqueue(completion(operation_id, unexpected_error)),
+            lambda _error: self._enqueue(completion(work.operation_id, unexpected_error)),
             task_class="interactive",
         )
-
         return True
 
     def _project_preferences(self, update: UserPreferencesUpdate) -> None:
@@ -214,6 +241,8 @@ class UserPreferencesRuntimeModule:
             self._speech_speed_presenter.set_speech_speed(update.speech_speed)
         if self._inline_input_mode_presenter is not None:
             self._inline_input_mode_presenter.set_inline_input_mode(update.inline_input_mode)
+        for presenter in self._popup_opacity_presenters:
+            presenter.set_popup_opacity(update.popup_opacity)
         if update.error and self._notifier is not None:
             self._notifier.notify("ClipAI", update.error)
         if update.error and self._operation_tracker is not None:

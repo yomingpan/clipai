@@ -76,6 +76,7 @@ class PrimarySurfaceHost:
         self._mounted: tuple[PrimarySurfaceLease, PrimarySurfaceView] | None = None
         self._restore_target: tuple[PrimarySurfaceLease, PrimarySurfaceView] | None = None
         self._closed = False
+        self._opacity = 100
         self._drag_controller = WindowDragController(self._window)
 
         window = self._window
@@ -160,6 +161,7 @@ class PrimarySurfaceHost:
             return False
         self._restore_target = current
         self._mounted = (replacement_lease, replacement)
+        self.set_opacity(replacement_lease, 100)
         return True
 
     def restore(self, active_lease: PrimarySurfaceLease) -> bool:
@@ -176,6 +178,7 @@ class PrimarySurfaceHost:
             current[1].mount_primary_content()
             return False
         self._mounted = previous
+        self.set_opacity(previous[0], 100)
         self._restore_target = None
         return True
 
@@ -188,6 +191,15 @@ class PrimarySurfaceHost:
         except tk.TclError:
             return False
         return True
+
+    def set_opacity(self, lease: PrimarySurfaceLease, percent: int) -> None:
+        if self.is_closed or not self.is_mounted(lease) or percent == self._opacity:
+            return
+        try:
+            self._window.attributes("-alpha", percent / 100)
+        except tk.TclError:
+            return
+        self._opacity = percent
 
     def current_bounds(self) -> PopupBounds | None:
         try:

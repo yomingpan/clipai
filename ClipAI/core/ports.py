@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from ClipAI.core.models import ExternalWindowWaitPolicy, InlineInputMode, InlineInputModeState, PasteOutcome
+from ClipAI.core.models import ExternalWindowWaitPolicy, InlineInputMode, InlineInputModeState, PopupOpacityState, PasteOutcome
 from ClipAI.core.models import ActionFeedbackRecord, ActionLanguagePackSelectionRead, ActionLanguagePackSelectionState, ActiveWorkflowContext, ApplicationStatus, DisplayMetrics, EntryPanelSnapshot, EnvironmentSetting, ExternalWindowActivationOutcome, ExternalWindowRef, GuidancePreferences, ImageContent, LLMProviderEvent, LLMRequest, ManagedUpdatePresentation, ModelSelectionState, ModifierHoldId, OperationKind, OutputOperationResult, PasteDispatchReceipt, PasteTarget, PersonalStyleCollection, PersonalStyleState, ProviderSelectionState, ProviderSettingsState, ShortcutGuideSnapshot, ShortcutObservationSnapshot, SpeechRequest, SpeechSpeedState, UserFacingError, UserPreferences, WorkflowAttention
 from ClipAI.core.state import CancellationToken, SessionSnapshot
 from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource
@@ -235,6 +235,10 @@ class GuidancePreferencesPresenter(Protocol):
 
 class SpeechSpeedPresenter(Protocol):
     def set_speech_speed(self, state: SpeechSpeedState) -> None: ...
+
+
+class PopupOpacityPresenter(Protocol):
+    def set_popup_opacity(self, state: PopupOpacityState) -> None: ...
 
 
 class InlineInputModePresenter(Protocol):

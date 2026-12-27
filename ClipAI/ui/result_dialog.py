@@ -12,7 +12,7 @@ import webbrowser
 
 import customtkinter as ctk
 
-from ClipAI.core.models import SpeechSpeed, SpeechSpeedState, SpeechTarget
+from ClipAI.core.models import PopupOpacityState, SpeechSpeed, SpeechSpeedState, SpeechTarget
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
 from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader, RuntimeActivityReader
@@ -137,8 +137,10 @@ class ResultDialogPresenter:
         github_url: str = "https://github.com/yomingpan/clipai",
         runtime_activity: RuntimeActivityReader | None = None,
         result_popup_standby: bool = False,
+        popup_opacity: PopupOpacityState | None = None,
     ) -> None:
         self._speech_speed = speech_speed
+        self._popup_opacity = popup_opacity
         self._root = ctk.CTk()
         self._root.withdraw()
         self._raster_resources = TkRasterResources(self._root)
@@ -215,6 +217,20 @@ class ResultDialogPresenter:
             workflow_id,
             follow_up_requested=view.surface.follow_up_visible,
             selection=selection,
+        )
+
+    def set_popup_opacity(self, state: PopupOpacityState) -> None:
+        self._popup_opacity = state
+
+    def _refresh_popup_opacity(self, view: _SessionView) -> None:
+        state = getattr(self, "_popup_opacity", None)
+        if state is None:
+            return
+        owner = self._shortcut_guide_focus_return
+        view.surface.update_popup_opacity(
+            state.percent,
+            capturing=self._in_active_voice_capture(view),
+            owned_dialog=owner is not None and owner[1] is view,
         )
 
     def set_speech_speed(self, state: SpeechSpeedState) -> None:
@@ -574,6 +590,11 @@ class ResultDialogPresenter:
                 self._apply_attention(self._attention_updates.get_nowait())
             except queue.Empty:
                 break
+
+        if getattr(self, "_popup_opacity", None) is not None:
+            for view in self._views.values():
+                if view.dialog.is_visible():
+                    self._refresh_popup_opacity(view)
 
     def _apply_attention(self, attention: WorkflowAttention) -> None:
         view = self._views.get(attention.workflow_id)
@@ -1125,6 +1146,7 @@ class ResultDialogPresenter:
         dialog, surface = candidate.dialog, candidate.surface
         dialog.bind_close_request(lambda sid=session_id: self._request_close(sid))
         view = _SessionView(dialog=dialog, surface=surface)
+        self._refresh_popup_opacity(view)
         surface.pin_button.configure(
             command=lambda sid=session_id: self._toggle_pin(sid)
         )
@@ -1362,6 +1384,12 @@ class ResultDialogPresenter:
             self._navigate_back,
             sid,
         )
+        if getattr(self, "_popup_opacity", None) is not None:
+            def root_keypress(event) -> None:
+                if event.widget is dialog.root:
+                    view.surface.note_opacity_keypress(event)
+
+            dialog.root.bind("<KeyPress>", root_keypress, add="+")
         dialog.root.bind("<FocusOut>", lambda _event, sid=session_id: self._close_if_outside(sid), add="+")
         dialog.root.bind("<FocusIn>", lambda _event, sid=session_id: self._focus_in(sid), add="+")
         dialog.root.bind("<ButtonPress>", lambda _event, sid=session_id: self._pointer_pressed_inside(sid), add="+")

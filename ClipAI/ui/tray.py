@@ -7,6 +7,7 @@ import time
 
 from PIL import Image, ImageDraw
 
+from ClipAI.core.models import POPUP_OPACITY_PRESETS, PopupOpacityState
 from ClipAI.core.models import ActionLanguagePackSelectionState, ApplicationStatus, GuidancePreferences, InlineInputMode, InlineInputModeState, ModelSelectionState, ProviderSelectionState, SpeechSpeed, SpeechSpeedState
 from ClipAI.core.voice import VoiceCapabilityPhase, VoiceLanguage, VoiceProjection
 
@@ -110,6 +111,8 @@ class TrayController:
         on_enable_voice: Callable[[], None] | None = None,
         on_disable_voice: Callable[[], None] | None = None,
         on_set_voice_language: Callable[[VoiceLanguage], None] | None = None,
+        popup_opacity: PopupOpacityState | None = None,
+        on_set_popup_opacity: Callable[[int], None] | None = None,
         inline_input_mode: InlineInputModeState | None = None,
         on_set_inline_input_mode: Callable[[InlineInputMode], None] | None = None,
         on_manage_voice_permission: Callable[[], None] | None = None,
@@ -143,6 +146,8 @@ class TrayController:
         self._on_enable_voice = on_enable_voice
         self._on_disable_voice = on_disable_voice
         self._on_set_voice_language = on_set_voice_language
+        self._popup_opacity = popup_opacity
+        self._on_set_popup_opacity = on_set_popup_opacity
         self._inline_input_mode = inline_input_mode
         self._on_set_inline_input_mode = on_set_inline_input_mode
         self._on_manage_voice_permission = on_manage_voice_permission
@@ -174,6 +179,9 @@ class TrayController:
         speech_speed_menu = self._build_speech_speed_menu(pystray)
         if speech_speed_menu is not None:
             menu_items.append(speech_speed_menu)
+        popup_opacity_menu = self._build_popup_opacity_menu(pystray)
+        if popup_opacity_menu is not None:
+            menu_items.append(popup_opacity_menu)
         if self._on_set_automatic_pause is not None:
             menu_items.append(pystray.MenuItem(
                 "Pause Automatic Read-Aloud",
@@ -181,7 +189,7 @@ class TrayController:
                 checked=lambda _item: self._automatic_paused,
                 enabled=lambda _item: not self._automatic_pause_pending,
             ))
-        if any(menu is not None for menu in (voice_menu, inline_menu, speech_speed_menu, self._on_set_automatic_pause)):
+        if any(menu is not None for menu in (voice_menu, inline_menu, speech_speed_menu, popup_opacity_menu, self._on_set_automatic_pause)):
             menu_items.append(pystray.Menu.SEPARATOR)
         if self._on_open_provider_settings is not None:
             menu_items.append(pystray.MenuItem("Settings & Models…", lambda _icon, _item: self._on_open_provider_settings()))
@@ -350,6 +358,40 @@ class TrayController:
                 ),
             ),
         )
+
+    def _build_popup_opacity_menu(self, pystray):
+        if self._popup_opacity is None or self._on_set_popup_opacity is None:
+            return None
+        return pystray.MenuItem(
+            lambda _item: self._popup_opacity_label(),
+            pystray.Menu(*(
+                pystray.MenuItem(
+                    f"{percent}%",
+                    self._popup_opacity_action(percent),
+                    checked=lambda _item, chosen=percent: self._popup_opacity.percent == chosen,
+                    enabled=lambda _item, chosen=percent: (
+                        not self._popup_opacity.update_pending and self._popup_opacity.percent != chosen
+                    ),
+                    radio=True,
+                )
+                for percent in POPUP_OPACITY_PRESETS
+            )),
+        )
+
+    def _popup_opacity_label(self) -> str:
+        state = self._popup_opacity
+        if state.pending_percent is not None:
+            return f"Popup Opacity ({state.percent}%, saving {state.pending_percent}%...)"
+        return f"Popup Opacity ({state.percent}%)"
+
+    def _popup_opacity_action(self, percent: int):
+        def select(_icon, _item) -> None:
+            state = self._popup_opacity
+            callback = self._on_set_popup_opacity
+            if callback is not None and state is not None and not state.update_pending and state.percent != percent:
+                callback(percent)
+
+        return select
 
     def _build_speech_speed_menu(self, pystray):
         if self._speech_speed is None or self._on_set_speech_speed is None:
@@ -558,6 +600,11 @@ class TrayController:
     def set_voice_projection(self, projection: VoiceProjection) -> None:
         self._voice = projection
         self._refresh_menu()
+
+    def set_popup_opacity(self, state: PopupOpacityState) -> None:
+        if self._popup_opacity != state:
+            self._popup_opacity = state
+            self._refresh_menu()
 
     def set_inline_input_mode(self, state: InlineInputModeState) -> None:
         self._inline_input_mode = state

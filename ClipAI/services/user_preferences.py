@@ -5,7 +5,7 @@ import logging
 import threading
 from typing import Literal
 
-from ClipAI.core.models import EntryPanelDensity, GuidancePreferences, InlineInputMode, InlineInputModeState, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
+from ClipAI.core.models import POPUP_OPACITY_PRESETS, EntryPanelDensity, GuidancePreferences, InlineInputMode, InlineInputModeState, PopupOpacityState, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
 from ClipAI.core.ports import UserPreferencesStore
 
 logger = logging.getLogger("clipai.user_preferences")
@@ -17,7 +17,7 @@ SPEECH_SPEED_RATES: dict[SpeechSpeed, str] = {
     "super_fast": "+50%",
 }
 _SPEECH_SPEED_BY_RATE = {rate: speed for speed, rate in SPEECH_SPEED_RATES.items()}
-PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode"]
+PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode", "set_popup_opacity"]
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,7 @@ class UserPreferencesWork:
     voice_language: VoiceLanguagePreference | None = None
     density: EntryPanelDensity | None = None
     inline_input_mode: InlineInputMode | None = None
+    popup_opacity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class UserPreferencesUpdate:
     speech_speed: SpeechSpeedState
     voice: VoicePreferencesState
     inline_input_mode: InlineInputModeState
+    popup_opacity: PopupOpacityState
     work: UserPreferencesWork | None = None
     ignored: bool = False
     error: str = ""
@@ -89,6 +91,11 @@ class UserPreferencesCoordinator:
     def inline_input_mode_state(self) -> InlineInputModeState:
         with self._lock:
             return self._inline_input_mode_projection()
+
+    @property
+    def popup_opacity_state(self) -> PopupOpacityState:
+        with self._lock:
+            return self._popup_opacity_projection()
 
     def current_learning_rate(self) -> str:
         with self._lock:
@@ -159,6 +166,14 @@ class UserPreferencesCoordinator:
                 return self._update(ignored=True)
         return self._begin(UserPreferencesWork(operation_id, "set_inline_input_mode", inline_input_mode=mode))
 
+    def begin_set_popup_opacity(self, percent: int, operation_id: str) -> UserPreferencesUpdate:
+        with self._lock:
+            if type(percent) is not int or percent not in POPUP_OPACITY_PRESETS:
+                return self._update(ignored=True)
+            if percent == self._preferences.popup_opacity:
+                return self._update(ignored=True)
+            return self._begin(UserPreferencesWork(operation_id, "set_popup_opacity", popup_opacity=percent))
+
     def _begin(self, work: UserPreferencesWork) -> UserPreferencesUpdate:
         with self._lock:
             if self._pending is not None:
@@ -188,6 +203,8 @@ class UserPreferencesCoordinator:
                     desired = replace(current, entry_panel_density=work.density)
                 elif work.kind == "set_inline_input_mode" and work.inline_input_mode is not None:
                     desired = replace(current, inline_input_mode=work.inline_input_mode)
+                elif work.kind == "set_popup_opacity" and work.popup_opacity is not None:
+                    desired = replace(current, popup_opacity=work.popup_opacity)
                 else:
                     raise ValueError(f"unsupported user preference operation: {work.kind}")
                 self._store.save(desired)
@@ -196,6 +213,8 @@ class UserPreferencesCoordinator:
             logger.exception("Unable to persist user preferences")
             if work.kind == "set_speech_speed":
                 return "Could not save speech speed. The previous speed remains active."
+            if work.kind == "set_popup_opacity":
+                return "Could not save Popup Opacity. The previous setting is still active."
             if work.kind == "set_inline_input_mode":
                 return "Could not save Inline Dictation mode. The previous mode remains active."
             return "無法儲存使用引導設定，請再試一次。"
@@ -259,6 +278,14 @@ class UserPreferencesCoordinator:
             pending is not None and pending.kind == "set_inline_input_mode",
         )
 
+    def _popup_opacity_projection(self) -> PopupOpacityState:
+        pending = self._pending
+        return PopupOpacityState(
+            self._preferences.popup_opacity,
+            pending.popup_opacity if pending is not None else None,
+            update_pending=pending is not None,
+        )
+
     def _update(
         self,
         *,
@@ -271,6 +298,7 @@ class UserPreferencesCoordinator:
             self._speech_projection(),
             self._voice_projection(),
             self._inline_input_mode_projection(),
+            self._popup_opacity_projection(),
             work=work,
             ignored=ignored,
             error=error,

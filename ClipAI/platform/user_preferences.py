@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from typing import cast
 
-from ClipAI.core.models import EntryPanelDensity, InlineInputMode, SpeechSpeed, UserPreferences, VoiceLanguagePreference
+from ClipAI.core.models import DEFAULT_POPUP_OPACITY, POPUP_OPACITY_PRESETS, EntryPanelDensity, InlineInputMode, SpeechSpeed, UserPreferences, VoiceLanguagePreference
 
 _SPEECH_SPEEDS: frozenset[str] = frozenset({"slow", "normal", "fast", "super_fast"})
 _VOICE_LANGUAGES: frozenset[str] = frozenset({"zh-TW", "en-US"})
@@ -73,7 +73,10 @@ class JsonUserPreferencesStore:
             hint_count = 0
         learning = payload.get("learning_speed")
         learning = learning if isinstance(learning, str) and learning in _SPEECH_SPEEDS else None
-        return UserPreferences(enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language), cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count, cast(SpeechSpeed | None, learning))
+        opacity = payload.get("popup_opacity")
+        if type(opacity) is not int or opacity not in POPUP_OPACITY_PRESETS:
+            opacity = DEFAULT_POPUP_OPACITY
+        return UserPreferences(enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language), cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count, cast(SpeechSpeed | None, learning), popup_opacity=opacity)
 
     def save(self, preferences: UserPreferences) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,6 +89,7 @@ class JsonUserPreferencesStore:
             "entry_panel_density": preferences.entry_panel_density,
             "inline_input_mode": preferences.inline_input_mode,
             "entry_numeric_hint_count": preferences.entry_numeric_hint_count,
+            "popup_opacity": preferences.popup_opacity,
         }
         if preferences.learning_speed is not None:
             payload["learning_speed"] = preferences.learning_speed

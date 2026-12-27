@@ -33,7 +33,7 @@ from ClipAI.app.runtime_workflows import WorkflowRuntimeModule
 from ClipAI.app.speech_execution import SupervisedSpeechResultSink
 from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetAutomaticSpeechPaused, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
 from ClipAI.core.commands import InlineDictationRefineSettled
-from ClipAI.core.commands import SetInlineInputMode
+from ClipAI.core.commands import SetInlineInputMode, SetPopupOpacity
 from ClipAI.core.models import ModelSelectionState, ProviderSelectionState
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.ports import LLMProvider, ShortcutInput
@@ -176,6 +176,8 @@ def build_runtime(
         on_disable_voice=lambda: runtime_holder[0].enqueue(DisableVoiceInput(VoiceDisableId(uuid.uuid4().hex))),
         on_set_voice_language=lambda language: runtime_holder[0].enqueue(SetVoiceLanguage(language)),
         inline_input_mode=user_preferences.inline_input_mode_state,
+        popup_opacity=user_preferences.popup_opacity_state,
+        on_set_popup_opacity=lambda percent: runtime_holder[0].enqueue(SetPopupOpacity(percent, uuid.uuid4().hex)),
         on_set_inline_input_mode=lambda mode: runtime_holder[0].enqueue(SetInlineInputMode(mode, uuid.uuid4().hex)),
         on_manage_voice_permission=lambda: runtime_holder[0].enqueue(OpenVoicePermissionSettings()),
         on_open_about=lambda: runtime_holder[0].enqueue(OpenAbout()),
@@ -188,6 +190,7 @@ def build_runtime(
     view = ResultDialogPresenter(
         runtime_activity=activity,
         result_popup_standby=bundle.app.result_popup_standby,
+        popup_opacity=user_preferences.popup_opacity_state,
         speech_speed=user_preferences.speech_speed_state,
         display_metrics=WindowsDisplayMetricsReader(),
         layout_policy=PopupLayoutPolicy(),
@@ -380,6 +383,7 @@ def build_runtime(
         speech_speed_presenter=tray,
         popup_speed_presenter=view,
         inline_input_mode_presenter=tray,
+        popup_opacity_presenters=(tray, view),
         operation_tracker=operation_tracker,
         notifier=tray,
     )

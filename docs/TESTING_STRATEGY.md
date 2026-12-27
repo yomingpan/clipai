@@ -642,3 +642,12 @@ Back navigation. Runtime tests cover click and held-Alt selection, frozen source
 reuse, unavailable input, Workflow lineage, pre-projection surface handoff and
 no capture/provider work before question submission. Native Panel smoke checks
 that the fixed entry renders and dispatches slot 8.
+
+### Result Popup opacity
+
+Preference tests cover legacy defaults, atomic saves, save failures, and the
+tray's pending and selected values. The shared-host test verifies that a stale
+lease cannot change another surface's alpha. The Windows Tk smoke exercises
+pointer positions across the Popup, keyboard input, editing, and capture
+projection. Visual readability over light and dark documents is a desktop
+acceptance check.

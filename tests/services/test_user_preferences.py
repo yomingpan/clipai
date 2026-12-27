@@ -210,3 +210,29 @@ def test_newer_entry_panel_density_replaces_an_unsettled_density_write() -> None
     assert coordinator.execute(detailed.work) == ""
     coordinator.complete("detailed")
     assert coordinator.entry_panel_density == "detailed"
+
+
+def test_popup_opacity_shares_the_save_gate_and_recovers_after_failure() -> None:
+    store = MemoryStore(fail=True)
+    coordinator = UserPreferencesCoordinator(store)
+    pending = coordinator.begin_set_popup_opacity(60, "fail")
+
+    assert pending.popup_opacity.percent == 75
+    assert pending.popup_opacity.pending_percent == 60
+    assert coordinator.begin_set_popup_opacity(90, "competing").ignored
+    assert coordinator.begin_set_inline_input_mode("minimal", "competing").ignored
+    assert pending.work is not None
+    error = coordinator.execute(pending.work)
+    assert "Could not save Popup Opacity" in error
+    assert coordinator.complete("stale").ignored
+    failed = coordinator.complete("fail", error)
+    assert failed.popup_opacity.percent == 75
+    assert not failed.popup_opacity.update_pending
+
+    store.fail = False
+    work = coordinator.begin_set_popup_opacity(90, "retry").work
+    assert work is not None
+    assert coordinator.execute(work) == ""
+    assert coordinator.complete("retry").popup_opacity.percent == 90
+    assert UserPreferencesCoordinator(store).popup_opacity_state.percent == 90
+    assert coordinator.begin_set_popup_opacity(0, "invalid").ignored

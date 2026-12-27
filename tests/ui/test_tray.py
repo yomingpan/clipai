@@ -690,3 +690,28 @@ def test_voice_toggle_names_pending_and_cleanup_retry_states() -> None:
     assert toggle.enabled(None) is True
     toggle.action(None, None)
     assert events == ["disable"]
+
+
+def test_tray_popup_opacity_menu_projects_saved_and_pending_values(monkeypatch) -> None:
+    from ClipAI.core.models import PopupOpacityState
+
+    monkeypatch.setitem(sys.modules, "pystray", Pystray)
+    selected = []
+    tray = TrayController(lambda: None, popup_opacity=PopupOpacityState(), on_set_popup_opacity=selected.append)
+    tray.start()
+    try:
+        menu = next(
+            item for item in tray._icon.menu.items
+            if item is not Menu.SEPARATOR and callable(item.text) and item.text(None).startswith("Popup Opacity")
+        )
+        dim, default, _, opaque = menu.action.items
+        assert default.checked(None) and opaque.enabled(None)
+        dim.action(None, None)
+        assert selected == [60]
+        tray.set_popup_opacity(PopupOpacityState(75, 60, True))
+        assert menu.text(None) == "Popup Opacity (75%, saving 60%...)"
+        assert default.checked(None) and not dim.enabled(None)
+        tray.set_popup_opacity(PopupOpacityState(60))
+        assert dim.checked(None) and opaque.enabled(None)
+    finally:
+        tray.stop()
