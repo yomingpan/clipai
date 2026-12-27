@@ -274,7 +274,10 @@ class VoiceInputRuntimeModule:
                 capture_id, VoiceInlineTarget(interaction_id, target, mode, popup_target)
             )
             if not transition.ignored and self._inline_presenter is not None:
-                self._inline_presenter.open_inline_dictation(interaction_id, mode)
+                self._inline_presenter.open_inline_dictation(
+                    interaction_id, mode,
+                    popup_workflow_id=popup_target.workflow_id if popup_target is not None else None,
+                )
         if transition.ignored:
             self._notify_shortcut_rejected("Voice Input is busy. Finish or cancel the current dictation.")
             return False

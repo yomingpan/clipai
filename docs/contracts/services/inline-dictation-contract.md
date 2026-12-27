@@ -40,6 +40,8 @@ and freezes its insertion range. The matching field identity and draft text
 must still be valid on delivery. The Popup adapter inserts the settled text
 locally. Follow-up still requires explicit Enter or Send. Raw, refinement,
 automatic-stop choice and recovery share the existing Inline controller.
+The Popup's existing capsule presents this interaction, including pending
+delivery and recovery. External dictation continues to use the floating Pill.
 
 During external Inline capture, the existing solo Left Alt 500 ms hold requests
 transfer to the Entry Panel and stops recognition. The matching capture owns

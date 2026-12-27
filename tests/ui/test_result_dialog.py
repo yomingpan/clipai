@@ -8,7 +8,7 @@ from dataclasses import replace
 from ClipAI.core.commands import ActivateWorkflow, ArchiveResult, CancelInlineDictation, CloseSession, ConfirmInlineDictation, ControlSurfaceActivated, ControlSurfaceReleased, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, WorkflowAttentionCompleted
 from ClipAI.core.models import ActionFeedbackContract, ControlSurfaceRef, FeedbackReason, OutputOperationResult, PasteOutcome, PasteTarget, PopupBounds, WorkflowAttention, WorkflowStep
 from ClipAI.core.state import SessionSnapshot, SessionStatus
-from ClipAI.core.voice import VoiceCapabilityPhase, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceDraftInsertion, VoiceFollowUpInsertion, VoiceLanguage, VoiceOrigin, VoiceProjection
+from ClipAI.core.voice import InlineDictationView, VoiceCapabilityPhase, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceDraftInsertion, VoiceFollowUpInsertion, VoiceLanguage, VoiceOrigin, VoiceProjection
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface, _VoiceWaveIndicator
 from ClipAI.ui.inline_dictation_owner import InlineDictationInterfaceOwner
 from ClipAI.ui.popup_control import PopupControlRegistered, PopupControlShown, PopupOwnedDialogOpened, ToolkitFocusEntered
@@ -34,6 +34,52 @@ def test_late_inline_refinement_cannot_close_a_newer_window() -> None:
 
     assert not window.closed
     assert presenter._window is window
+
+
+def test_popup_dictation_routes_only_to_the_popup_capsule(monkeypatch) -> None:
+    presenter, events = presenter_with_selection(None)
+    view = presenter._views["s1"]
+    view.last_snapshot = SessionSnapshot(
+        "s1", 1, SessionStatus.COMPLETED, "summary", "Summary", "model",
+        content="answer", available_actions=("follow_up",),
+    )
+    presenter._voice_projection = VoiceProjection(VoiceCapabilityPhase.READY, VoiceLanguage("zh-TW"))
+    owner = InlineDictationInterfaceOwner(object(), events.append)
+    external_opens, external_projections = [], []
+    monkeypatch.setattr(owner, "open_inline_dictation", lambda *args: external_opens.append(args))
+    monkeypatch.setattr(owner, "present_inline_dictation", external_projections.append)
+    presenter._inline_presenter = owner
+
+    presenter.open_inline_dictation("popup-dictation", popup_workflow_id="s1")
+    ready = presenter._voice_projection
+    presenter._voice_projection = replace(
+        ready, capture_id=VoiceCaptureId("capture-1"), capture_phase=VoiceCapturePhase.LISTENING,
+        inline_workflow_id="s1", audio_level=0.5,
+    )
+    presenter.present_inline_dictation(InlineDictationView(
+        "popup-dictation", "listening", popup_destination=True,
+    ))
+    assert external_opens == [] and external_projections == []
+    assert view.surface.voice_action["listening"] is True
+    assert view.surface.voice_action["level"] == 0.5
+
+    presenter._voice_projection = ready
+    presenter.present_inline_dictation(InlineDictationView(
+        "popup-dictation", "awaiting", popup_destination=True,
+    ))
+    assert external_opens == []
+    assert external_projections == []
+    assert view.surface.voice_action["word"] == "原文"
+    view.surface.voice_action["command"]()
+    assert events[-1] == ConfirmInlineDictation("popup-dictation")
+
+    presenter.present_inline_dictation(InlineDictationView("popup-dictation", "closed"))
+    assert view.surface.voice_action["word"] == "語音"
+    presenter.open_inline_dictation("external-dictation")
+    external_view = InlineDictationView("external-dictation")
+    presenter.present_inline_dictation(external_view)
+    assert external_opens == [("external-dictation", "choice")]
+    assert external_projections == [external_view]
 
 
 

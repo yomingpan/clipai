@@ -13,7 +13,7 @@ import webbrowser
 import customtkinter as ctk
 
 from ClipAI.core.models import PopupOpacityState, SpeechSpeed, SpeechSpeedState, SpeechTarget
-from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
+from ClipAI.core.commands import ConfirmInlineDictation, CopyInlineDictation, ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
 from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader, RuntimeActivityReader
 from ClipAI.core.popup_presentation import PopupPresentationModel, project_popup_presentation
@@ -24,7 +24,7 @@ from ClipAI.core.workflow_view_projection import (
     SetVoiceDraftRevision, ShowActionMessage, ViewEffect, WorkflowViewOp, WorkflowViewState,
     displayed_step_id, project_workflow_view,
 )
-from ClipAI.core.voice import PopupDictationTarget, VoiceCapabilityPhase, VoiceCaptureAdmission, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceProjection
+from ClipAI.core.voice import InlineDictationView, PopupDictationTarget, VoiceCapabilityPhase, VoiceCaptureAdmission, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceProjection
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface
 from ClipAI.ui.dialog_lifecycle import cancel_widget_timers, owned_window_is_open
 from ClipAI.ui.ime_composition import install_ime_composition_font
@@ -33,6 +33,7 @@ from ClipAI.ui.popup_layout import PopupLayoutPolicy
 from ClipAI.ui.primary_surface import PrimarySurfaceHost, PrimarySurfaceLease, PrimarySurfaceSpec
 from ClipAI.ui.unified_entry_panel import UnifiedEntryPanelDialog
 from ClipAI.ui.inline_dictation_owner import InlineDictationInterfaceOwner
+from ClipAI.ui.voice_visuals import project_inline_visuals
 from ClipAI.ui.raster_resources import TkRasterResources
 from ClipAI.ui.owned_modals import OwnedModalRegistry
 from ClipAI.ui.result_view_standby import ResultViewStandby, StandbyBuild, StandbyOutcome, StandbyUiState
@@ -89,6 +90,8 @@ class _SessionView:
     follow_up_field_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     result_was_edited: bool = False
     follow_up_bound: bool = False
+    inline_dictation_id: str = ""
+    inline_dictation_view: InlineDictationView | None = None
 
 
 @dataclass(frozen=True)
@@ -188,9 +191,42 @@ class ResultDialogPresenter:
     def set_command_sink(self, sink: Callable[[object], None]) -> None:
         self._command_sink = sink
 
-    @property
-    def inline_presenter(self) -> InlineDictationInterfaceOwner:
-        return self._inline_presenter
+    def open_inline_dictation(
+        self, interaction_id: str = "", mode: InlineInputMode = "choice",
+        *, popup_workflow_id: str | None = None,
+    ) -> None:
+        if popup_workflow_id is None:
+            self._inline_presenter.open_inline_dictation(interaction_id, mode)
+            return
+        view = self._interactive_view(popup_workflow_id)
+        if view is not None:
+            self._inline_presenter.close_inline_dictation()
+            view.inline_dictation_id = interaction_id
+            view.inline_dictation_view = None
+
+    def present_inline_dictation(self, projection: InlineDictationView) -> None:
+        for view in self._views.values():
+            if view.inline_dictation_id and view.inline_dictation_id == projection.interaction_id:
+                if projection.phase == "closed":
+                    self.close_inline_dictation(interaction_id=projection.interaction_id)
+                    if projection.message:
+                        notice = project_inline_visuals(projection)
+                        view.surface.show_action_message(notice.panel_title, 3000)
+                else:
+                    view.inline_dictation_view = projection
+                    if view.last_snapshot is not None:
+                        self._configure_voice_control(view.last_snapshot, view)
+                return
+        self._inline_presenter.present_inline_dictation(projection)
+
+    def close_inline_dictation(self, *, interaction_id: str = "") -> None:
+        for view in self._views.values():
+            if view.inline_dictation_id and (not interaction_id or view.inline_dictation_id == interaction_id):
+                view.inline_dictation_id = ""
+                view.inline_dictation_view = None
+                if view.last_snapshot is not None:
+                    self._configure_voice_control(view.last_snapshot, view)
+        self._inline_presenter.close_inline_dictation(interaction_id=interaction_id)
 
     def workflow_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
         view = self._interactive_view(workflow_id)
@@ -1416,6 +1452,13 @@ class ResultDialogPresenter:
             view.surface.set_follow_up_send_enabled(False)
             return
 
+        inline_view = view.inline_dictation_view
+        if inline_view is not None and inline_view.phase in {
+            "awaiting", "finalizing", "refining", "pasting", "recovery", "cancel_unconfirmed",
+        }:
+            self._configure_inline_dictation_control(view, inline_view)
+            return
+
         ready_status = snapshot.status in {SessionStatus.VOICE_REVIEW, SessionStatus.CONTEXT_QUESTION} or (
             snapshot.status in {SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.STOPPED}
             and snapshot.active_invocation_id is None
@@ -1453,6 +1496,28 @@ class ResultDialogPresenter:
         view.surface.set_follow_up_send_enabled(
             snapshot.voice_capture_id is None
             and bool(view.surface.follow_entry.get().strip())
+        )
+
+    def _configure_inline_dictation_control(self, view: _SessionView, projection: InlineDictationView) -> None:
+        visuals = project_inline_visuals(projection)
+        interaction_id = projection.interaction_id
+        command = None
+        if projection.phase == "awaiting":
+            word = "潤飾" if projection.preview_refine else "原文"
+            command = lambda: self._command_sink(ConfirmInlineDictation(interaction_id, projection.preview_refine))
+            tooltip = visuals.panel_message
+        elif projection.phase in {"recovery", "cancel_unconfirmed"}:
+            word = visuals.copy_label or ("複製" if visuals.panel_copy else "未完成")
+            if visuals.panel_copy and projection.copy_state != "pending":
+                command = lambda: self._command_sink(CopyInlineDictation(interaction_id))
+            tooltip = visuals.panel_message
+        else:
+            word = visuals.status.rstrip("…")
+            tooltip = visuals.status
+        view.surface.configure_voice_action(
+            word=word, level=0, listening=False, silence=False,
+            command=command, enabled=command is not None, tooltip=tooltip, active=True,
+            finishing=visuals.spinner is not None,
         )
 
     def _start_popup_voice(self, workflow_id: str) -> None:

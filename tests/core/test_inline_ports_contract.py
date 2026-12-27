@@ -21,7 +21,7 @@ def test_inline_presenter_exposes_only_lifecycle_and_one_complete_view():
     methods = {name for name, value in inspect.getmembers(InlineDictationPresenter, inspect.isfunction) if not name.startswith("_")}
     assert methods == {"open_inline_dictation", "present_inline_dictation", "close_inline_dictation"}
     assert tuple(inspect.signature(InlineDictationPresenter.open_inline_dictation).parameters) == (
-        "self", "interaction_id", "mode",
+        "self", "interaction_id", "mode", "popup_workflow_id",
     )
 
 

@@ -505,7 +505,7 @@ def build_runtime(
         projection_sink=project_voice,
         notifier=tray,
         setup_presenter=view,
-        inline_presenter=view.inline_presenter,
+        inline_presenter=view,
         paste_inline=lambda text, target, refine, interaction_id, operation_id: inline_dictation.submit(text, target, refine=refine, interaction_id=interaction_id, operation_id=operation_id),
         cancel_inline_paste=lambda operation_id: result_output_module.cancel_operation(operation_id),
         cancel_inline_refinement=inline_dictation.cancel,

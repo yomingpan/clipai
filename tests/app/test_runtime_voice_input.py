@@ -163,7 +163,11 @@ class InlinePresenter:
         if view.copy_state != "idle" and (previous is None or previous.copy_state != view.copy_state): self.copy_states.append((view.interaction_id, view.copy_state))
         if view.phase == "closed" and phase_changed: self.closed.append((bool(view.message), view.message))
 
-    def open_inline_dictation(self, interaction_id="", mode="choice"): self.opened += 1; self.modes.append(mode); self.interaction_ids.append(interaction_id)
+    def open_inline_dictation(self, interaction_id="", mode="choice", *, popup_workflow_id=None):
+        self.opened += 1
+        self.modes.append(mode)
+        self.interaction_ids.append(interaction_id)
+        self.popup_workflow_id = popup_workflow_id
     def update_inline_dictation(self, projection): self.projections.append(projection)
     def present_inline_choice(self, _interaction_id, text, allow_refine=True, message=""): self.choices.append(text); self.choice_messages.append(message)
     def present_inline_paste_outcome(self, interaction_id, outcome, text): self.paste_outcomes.append((interaction_id, outcome, text))
@@ -182,7 +186,7 @@ def test_inline_presenter_receives_only_the_complete_controller_view():
     class ViewPresenter:
         def __init__(self):
             self.views = []
-        def open_inline_dictation(self, *_args):
+        def open_inline_dictation(self, *_args, **_kwargs):
             pass
         def present_inline_dictation(self, view):
             self.views.append(view)
@@ -207,7 +211,7 @@ def test_inline_presenter_receives_only_the_complete_controller_view():
 def test_refinement_admission_is_reported_back_to_the_view_owner():
     class ViewPresenter:
         def __init__(self): self.views = []
-        def open_inline_dictation(self, *_args): pass
+        def open_inline_dictation(self, *_args, **_kwargs): pass
         def present_inline_dictation(self, view): self.views.append(view)
     for admitted in (False, True):
         controller, presenter = VoiceInputController(enabled=True), ViewPresenter()
@@ -296,18 +300,21 @@ def test_left_alt_transfer_waits_for_final_text_and_never_pastes():
 
 def test_right_alt_uses_frozen_popup_destination_for_raw_and_refined_text():
     controller, engine = VoiceInputController(enabled=True), Engine()
+    presenter = InlinePresenter()
     target = PopupDictationTarget("result-workflow", "follow_up", "field-1", "ab", 1, 1)
     deliveries, refinement, probes = [], [], []
     runtime = VoiceInputRuntimeModule(
         controller=controller, engine=engine, workflows=FollowUpWorkflows(),
         focused_surface_reader=lambda: ControlSurfaceRef("result-workflow", "workflow"),
         paste_target_reader=lambda: probes.append("external"),
+        inline_presenter=presenter,
         freeze_popup_dictation=lambda _admission: target,
         insert_popup_dictation=lambda field, text: deliveries.append((field, text)) or True,
         paste_inline=lambda *args: refinement.append(args) or True,
     )
     for press_type in ("short", "long"):
         assert runtime.toggle_inline_dictation()
+        assert presenter.popup_workflow_id == "result-workflow"
         capture = controller.active_inline_capture_id()
         assert not runtime.transfer_inline_to_entry_panel(ModifierHoldId(1))
         assert runtime.toggle_inline_dictation(press_type)

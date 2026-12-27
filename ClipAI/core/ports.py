@@ -398,7 +398,10 @@ class VoiceSetupPresenter(Protocol):
 
 
 class InlineDictationPresenter(Protocol):
-    def open_inline_dictation(self, interaction_id: str = "", mode: InlineInputMode = "choice") -> None: ...
+    def open_inline_dictation(
+        self, interaction_id: str = "", mode: InlineInputMode = "choice",
+        *, popup_workflow_id: str | None = None,
+    ) -> None: ...
 
     def present_inline_dictation(self, view: InlineDictationView) -> None: ...
 
