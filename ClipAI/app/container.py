@@ -17,6 +17,10 @@ from ClipAI.app.provider_execution import ProviderExecutionModule
 from ClipAI.app.readiness import assess_provider_readiness
 from ClipAI.app.runtime import AppRuntime
 from ClipAI.app.runtime_activity import RuntimeActivityTracker
+from ClipAI.core.models import DirectSelection, SelectionSource
+from ClipAI.platform.notepad_paste import VERIFIED_NOTEPAD_PACKAGES, NotepadPaste
+from ClipAI.platform.window_focus import process_executable_name
+from ClipAI.platform.word_paste import VERIFIED_WORD_BUILDS, WordRangePaste
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
 from ClipAI.app.runtime_entry_panel import EntryPanelRuntimeModule
 from ClipAI.app.recent_action_persistence import RecentActionPersistence
@@ -33,7 +37,7 @@ from ClipAI.app.runtime_workflows import WorkflowRuntimeModule
 from ClipAI.app.speech_execution import SupervisedSpeechResultSink
 from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetAutomaticSpeechPaused, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
 from ClipAI.core.commands import InlineDictationRefineSettled
-from ClipAI.core.commands import SetInlineInputMode, SetPopupOpacity
+from ClipAI.core.commands import SetEnglishDirectPaste, SetInlineInputMode, SetPopupOpacity
 from ClipAI.core.models import ModelSelectionState, ProviderSelectionState
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.ports import LLMProvider, ShortcutInput
@@ -177,6 +181,8 @@ def build_runtime(
         on_set_voice_language=lambda language: runtime_holder[0].enqueue(SetVoiceLanguage(language)),
         inline_input_mode=user_preferences.inline_input_mode_state,
         popup_opacity=user_preferences.popup_opacity_state,
+        english_direct_paste=user_preferences.english_direct_paste,
+        on_set_direct_paste=lambda enabled: runtime_holder[0].enqueue(SetEnglishDirectPaste(enabled, uuid.uuid4().hex)),
         on_set_popup_opacity=lambda percent: runtime_holder[0].enqueue(SetPopupOpacity(percent, uuid.uuid4().hex)),
         on_set_inline_input_mode=lambda mode: runtime_holder[0].enqueue(SetInlineInputMode(mode, uuid.uuid4().hex)),
         on_manage_voice_permission=lambda: runtime_holder[0].enqueue(OpenVoicePermissionSettings()),
@@ -262,7 +268,20 @@ def build_runtime(
         clipboard=clipboard_transactions,
         archive=JsonlArchiveStore(paths.state_file("archive.jsonl")),
     )
+    word = WordRangePaste(VERIFIED_WORD_BUILDS)
+    notepad = NotepadPaste(VERIFIED_NOTEPAD_PACKAGES)
+
+    def read_direct_selection(source: SelectionSource) -> DirectSelection | None:
+        app = process_executable_name(source.window.process_id).casefold()
+        if app == "notepad":
+            return notepad.capture(source)
+        if app == "winword" and VERIFIED_WORD_BUILDS:
+            return word.capture(source)
+        return None
+
     paste_operations = PasteOperationCoordinator(
+        notepad_dispatch=notepad.dispatch,
+        word_dispatch=word.dispatch if VERIFIED_WORD_BUILDS else None,
         clipboard_transactions=clipboard_transactions,
         dispatcher=SystemKeyboardOutput(),
         completion_sink=enqueue,
@@ -319,6 +338,7 @@ def build_runtime(
         incident_reporter,
     )
     workflow_module = WorkflowRuntimeModule(
+        read_direct_selection=read_direct_selection,
         actions=bundle.actions,
         shortcuts=bundle.shortcuts,
         execute_action=execute_action,
@@ -383,6 +403,7 @@ def build_runtime(
         speech_speed_presenter=tray,
         popup_speed_presenter=view,
         inline_input_mode_presenter=tray,
+        present_direct_paste=tray.set_direct_paste,
         popup_opacity_presenters=(tray, view),
         operation_tracker=operation_tracker,
         notifier=tray,

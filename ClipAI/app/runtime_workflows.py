@@ -5,6 +5,9 @@ from dataclasses import dataclass, field, replace
 from typing import Literal, TypeAlias
 import uuid
 
+from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
+from ClipAI.core.models import SelectionSource, DirectSelection, WorkflowOrigin
+from ClipAI.services.english_direct_paste import EnglishPasteIntent, bind_english_paste
 from ClipAI.app.provider_execution import ProviderExecutionModule
 from ClipAI.services.voice_capture_admission import VoiceCaptureAdmissionPolicy
 from ClipAI.app.task_supervisor import TaskSupervisor
@@ -83,6 +86,7 @@ class _WorkflowRecord:
     binding: ProviderExecutionBinding
     presentation: WorkflowPresentation
     personal_style: PersonalStyleProfile | None = None
+    direct: EnglishPasteIntent | None = None
     replay_by_invocation: dict[str, FollowUpContinuation | None] = field(
         default_factory=dict,
         compare=False,
@@ -125,6 +129,7 @@ class WorkflowRuntimeModule:
         personal_styles: PersonalStyleCoordinator | None = None,
         input_resolver: InputResolver | None = None,
         supervisor: TaskSupervisor | None = None,
+        read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None = None,
         recent_actions: RecentActionHistory | None = None,
         recent_action_sink: Callable[[tuple[EntryActionRef, ...]], None] | None = None,
     ) -> None:
@@ -147,6 +152,8 @@ class WorkflowRuntimeModule:
         self._personal_styles = personal_styles
         self._input_resolver = input_resolver
         self._supervisor = supervisor
+        self._read_direct_selection = read_direct_selection
+        self._direct_output: ResultOutputRuntimeModule | None = None
         self._recent_actions = recent_actions
         self._recent_action_sink = recent_action_sink
         self._pending_attention: dict[str, tuple[str, str]] = {}
@@ -256,6 +263,9 @@ class WorkflowRuntimeModule:
             return None
         context = reader.voice_capture_surface_context(workflow_id)
         return context if context is not None and context.workflow_id == workflow_id else None
+
+    def bind_direct_output(self, output: ResultOutputRuntimeModule) -> None:
+        self._direct_output = output
 
     def bind_user_control(self, user_control: UserControlCoordinator) -> None:
         self._user_control = user_control
@@ -378,6 +388,7 @@ class WorkflowRuntimeModule:
                 command.action_id,
                 command.press_type,
                 result_route=command.result_route,
+                direct=command.english_direct_paste,
             )
         elif isinstance(command, ExpireInputRecovery):
             controller = self.controller_for(command.workflow_id)
@@ -443,6 +454,7 @@ class WorkflowRuntimeModule:
         elif isinstance(command, WorkflowAttentionCompleted):
             self._complete_attention(command)
         elif isinstance(command, WorkflowStepAccepted):
+            self._accept_direct_step(command)
             self._record_accepted_step(command)
 
     def stop(self) -> None:
@@ -462,6 +474,7 @@ class WorkflowRuntimeModule:
         press_type: PressType,
         *,
         result_route: ResultRoute | None = None,
+        direct: bool = False,
         input_target: InputTarget | None = None,
         admission_origin: ActionAdmissionOrigin = "shortcut",
         before_first_projection: Callable[[str], None] | None = None,
@@ -601,12 +614,25 @@ class WorkflowRuntimeModule:
             result_route=result_route,
             workflow_id=workflow_id,
             parent_step_id=parent_step_id,
+            english_direct_paste=direct,
             automatic_speech_generation=(
                 self._speech_coordinator.automatic_speech_generation
                 if result_route == "popup_and_speech" and self._speech_coordinator is not None
                 else None
             ),
         )
+        intent = None
+        if direct and self._direct_output is not None:
+            intent = bind_english_paste(
+                invocation.invocation_id, target, self._direct_output.current_paste_target, self._read_direct_selection,
+            )
+            if controller.snapshot.pinned or contextual:
+                intent = EnglishPasteIntent(invocation.invocation_id, None, "目前使用既有 Pop-up，已保留預覽。")
+            if intent.target is not None and self._notifier is not None:
+                self._notifier.notify("ClipAI", "正在翻譯英文，貼上前會再次核對原選文。")
+        if record.direct is not None or intent is not None:
+            record = replace(record, direct=intent)
+            self._records[workflow_id] = record
         controller.begin_invocation(invocation, action)
         self._foreground_id = workflow_id
         record.replay_by_invocation[invocation.invocation_id] = None
@@ -1124,6 +1150,11 @@ class WorkflowRuntimeModule:
         if record is not None and record.controller.snapshot.revision < snapshot.revision:
             return
         if presentation == "visible":
+            if record is not None and record.direct is not None:
+                if snapshot.status in {SessionStatus.FAILED, SessionStatus.STOPPED, SessionStatus.AWAITING_INPUT_CHOICE}:
+                    self._records[snapshot.session_id] = replace(record, direct=None)
+                elif record.direct.target is not None:
+                    return
             self._view.render(snapshot)
         elif snapshot.status == SessionStatus.FAILED:
             self._sequence_error(snapshot.error, "Check the active model and try again.")
@@ -1161,6 +1192,50 @@ class WorkflowRuntimeModule:
             if record.presentation == "visible":
                 return workflow_id, record
         return None
+
+    def _preview_direct(self, workflow_id: str, record: _WorkflowRecord, reason: str) -> None:
+        if record.direct is None:
+            return
+        self._records[workflow_id] = replace(record, direct=None)
+        if record.controller.preview_instead_of_paste(record.direct.step_id, reason):
+            self._request_attention(workflow_id, reason, duration_ms=6500)
+
+    def _accept_direct_step(self, command: WorkflowStepAccepted) -> None:
+        record = self._records.get(command.workflow_id)
+        output = self._direct_output
+        if record is None or record.direct is None or output is None:
+            return
+        intent = record.direct
+        snapshot = record.controller.snapshot
+        if (intent.operation_id or command.step_id != intent.step_id
+                or snapshot.status != SessionStatus.COMPLETED or snapshot.result_completeness != "complete"
+                or snapshot.displayed_step_index < 0 or not snapshot.steps):
+            return
+        step = snapshot.steps[snapshot.displayed_step_index]
+        if step.step_id != command.step_id or not step.result_text.strip():
+            return
+        reason = intent.preview_reason(step, output.current_paste_target)
+        if reason or intent.target is None or self._foreground_id != command.workflow_id:
+            self._preview_direct(command.workflow_id, record, reason or "原工作流程已切換，已改為預覽。")
+            return
+        operation_id = uuid.uuid4().hex
+        self._records[command.workflow_id] = replace(record, direct=replace(intent, operation_id=operation_id))
+        if not output.paste_english(command.workflow_id, step.step_id, operation_id, step.result_text, intent.target):
+            self._preview_direct(command.workflow_id, record, "無法啟動貼上，已改為預覽。")
+
+    def finish_direct_paste(self, command: PasteOperationCompleted) -> None:
+        record = self._records.get(command.workflow_id)
+        if (record is None or record.direct is None or not record.direct.operation_id
+                or record.direct.operation_id != command.operation_id
+                or command.origin != WorkflowOrigin(command.workflow_id, record.direct.step_id)):
+            return
+        outcome = command.outcome
+        if outcome.delivery == "dispatched_unconfirmed" or outcome.state == "cancelled":
+            self._end(command.workflow_id, "release")
+            if self._notifier is not None and outcome.state == "cancelled":
+                self._notifier.notify("ClipAI", "已取消貼上。")
+            return
+        self._preview_direct(command.workflow_id, record, (outcome.message or "無法確認原欄位。") + " 已改為預覽。")
 
     def _record_accepted_step(self, command: WorkflowStepAccepted) -> None:
         if self._recent_actions is None:
@@ -1244,6 +1319,8 @@ class WorkflowRuntimeModule:
             return
         if self._foreground_id == workflow_id:
             self._foreground_id = None
+        if record.direct and record.direct.operation_id and disposition != "release" and self._direct_output:
+            self._direct_output.close_workflow(workflow_id)
         active_id = record.controller.snapshot.active_invocation_id
         capture_id = record.controller.snapshot.contextual_source_capture_id
         if disposition == "cancel":

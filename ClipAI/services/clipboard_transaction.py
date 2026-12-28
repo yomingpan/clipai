@@ -42,6 +42,8 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
         text: str,
         work: Callable[[], ResultT],
         cancellation: CancellationToken | None = None,
+        *,
+        guarded_work: Callable[[Callable[[], bool]], ResultT] | None = None,
     ) -> TemporaryTextResult[ResultT]:
         """Run work while transient text is owned, preserving lifecycle truth."""
 
@@ -53,7 +55,8 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                 )
                 return TemporaryTextResult(cancelled=True)
             try:
-                if self._clipboard.sequence_number() <= 0:
+                original_sequence = self._clipboard.sequence_number()
+                if original_sequence <= 0:
                     raise OSError("Clipboard sequence tracking is unavailable.")
                 original = self._clipboard.snapshot()
             except Exception as exc:
@@ -75,8 +78,13 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                 return TemporaryTextResult(cancelled=True)
 
             try:
-                self._clipboard.write_transient_text(text)
-                owned_sequence = self._clipboard.sequence_number()
+                if guarded_work is not None:
+                    owned_sequence = self._clipboard.write_transient_if_unchanged(text, original_sequence)
+                    if not owned_sequence:
+                        return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "剪貼簿已變更。"))
+                else:
+                    self._clipboard.write_transient_text(text)
+                    owned_sequence = self._clipboard.sequence_number()
                 if owned_sequence <= 0:
                     raise OSError("Clipboard sequence tracking was lost after mutation.")
             except Exception as exc:
@@ -106,7 +114,10 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                         "Clipboard transaction trace stage=work_started operation_id=%s",
                         operation_id,
                     )
-                    value = work()
+                    if guarded_work is not None:
+                        value = guarded_work(lambda: self._clipboard.sequence_number() == owned_sequence)
+                    else:
+                        value = work()
                     logger.info(
                         "Clipboard transaction trace stage=work_returned operation_id=%s result_type=%s",
                         operation_id,

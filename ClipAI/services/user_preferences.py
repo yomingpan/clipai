@@ -17,7 +17,7 @@ SPEECH_SPEED_RATES: dict[SpeechSpeed, str] = {
     "super_fast": "+50%",
 }
 _SPEECH_SPEED_BY_RATE = {rate: speed for speed, rate in SPEECH_SPEED_RATES.items()}
-PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode", "set_popup_opacity"]
+PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode", "set_popup_opacity", "english_direct_paste"]
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,8 @@ class UserPreferencesUpdate:
     voice: VoicePreferencesState
     inline_input_mode: InlineInputModeState
     popup_opacity: PopupOpacityState
+    english_direct_paste: bool
+    preference_pending: bool
     work: UserPreferencesWork | None = None
     ignored: bool = False
     error: str = ""
@@ -166,6 +168,17 @@ class UserPreferencesCoordinator:
                 return self._update(ignored=True)
         return self._begin(UserPreferencesWork(operation_id, "set_inline_input_mode", inline_input_mode=mode))
 
+    @property
+    def english_direct_paste(self) -> bool:
+        with self._lock:
+            return self._preferences.english_direct_paste
+
+    def begin_english_direct_paste(self, enabled: bool, operation_id: str) -> UserPreferencesUpdate:
+        with self._lock:
+            if type(enabled) is not bool or enabled == self._preferences.english_direct_paste:
+                return self._update(ignored=True)
+            return self._begin(UserPreferencesWork(operation_id, "english_direct_paste", enabled=enabled))
+
     def begin_set_popup_opacity(self, percent: int, operation_id: str) -> UserPreferencesUpdate:
         with self._lock:
             if type(percent) is not int or percent not in POPUP_OPACITY_PRESETS:
@@ -203,6 +216,8 @@ class UserPreferencesCoordinator:
                     desired = replace(current, entry_panel_density=work.density)
                 elif work.kind == "set_inline_input_mode" and work.inline_input_mode is not None:
                     desired = replace(current, inline_input_mode=work.inline_input_mode)
+                elif work.kind == "english_direct_paste" and work.enabled is not None:
+                    desired = replace(current, english_direct_paste=work.enabled)
                 elif work.kind == "set_popup_opacity" and work.popup_opacity is not None:
                     desired = replace(current, popup_opacity=work.popup_opacity)
                 else:
@@ -213,6 +228,8 @@ class UserPreferencesCoordinator:
             logger.exception("Unable to persist user preferences")
             if work.kind == "set_speech_speed":
                 return "Could not save speech speed. The previous speed remains active."
+            if work.kind == "english_direct_paste":
+                return "Could not save English Direct Paste. The previous setting is still active."
             if work.kind == "set_popup_opacity":
                 return "Could not save Popup Opacity. The previous setting is still active."
             if work.kind == "set_inline_input_mode":
@@ -299,6 +316,8 @@ class UserPreferencesCoordinator:
             self._voice_projection(),
             self._inline_input_mode_projection(),
             self._popup_opacity_projection(),
+            self._preferences.english_direct_paste,
+            self._pending is not None,
             work=work,
             ignored=ignored,
             error=error,

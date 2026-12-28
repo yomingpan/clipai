@@ -413,6 +413,7 @@ class UserFacingError:
 @dataclass(frozen=True)
 class WorkflowOrigin:
     workflow_id: str
+    direct_step_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -616,6 +617,7 @@ class ActionInvocation:
     workflow_id: str | None = None
     parent_step_id: str | None = None
     automatic_speech_generation: int | None = None
+    english_direct_paste: bool = False
 
 
 @dataclass(frozen=True)
@@ -637,6 +639,7 @@ class WorkflowStep:
     action_language: ActionLanguageProvenance | None = None
     source_preview: str = ""
     popup_speech_speed: SpeechSpeed | None = None
+    provider_text_unchanged: bool = False
 
 
 @dataclass(frozen=True)
@@ -669,6 +672,7 @@ class UserPreferences:
     entry_numeric_hint_count: int = 0
     learning_speed: SpeechSpeed | None = None
     popup_opacity: int = DEFAULT_POPUP_OPACITY
+    english_direct_paste: bool = False
 
 
 @dataclass(frozen=True)
@@ -1035,6 +1039,18 @@ class ExternalWindowActivationOutcome:
 
 
 @dataclass(frozen=True)
+class DirectSelection:
+    source: SelectionSource
+    build: str
+    document: str = field(repr=False)
+    start: int
+    end: int
+    text: str = field(repr=False)
+    application: Literal["winword", "notepad"]
+    document_fingerprint: bytes = field(default=b"", repr=False)
+
+
+@dataclass(frozen=True)
 class PasteTarget:
     """Opaque snapshot of a non-ClipAI window that can receive paste output."""
 
@@ -1043,6 +1059,7 @@ class PasteTarget:
     application_name: str
     window_title: str
     observation_sequence: int
+    direct_selection: DirectSelection | None = field(default=None, repr=False)
 
     @property
     def external_ref(self) -> ExternalWindowRef:

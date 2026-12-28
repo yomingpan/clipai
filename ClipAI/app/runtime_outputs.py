@@ -9,7 +9,7 @@ import uuid
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SetAutomaticSpeechPaused, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
 from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure, SpeechUnavailableError
-from ClipAI.core.models import SpeechTarget, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
+from ClipAI.core.models import SpeechTarget, WorkflowOrigin, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
 from ClipAI.core.ports import DiagnosticsExporter, OperationTracker, OutputOperationPresenter, UserNotifier
 from ClipAI.core.state import SessionStatus
 from ClipAI.services.output_actions import OutputActions
@@ -216,34 +216,44 @@ class ResultOutputRuntimeModule:
                 ),
             )
             return
-        intent = OutputOperationIntent(operation_id, command.session_id, "paste", text)
+        self._schedule_paste(OutputOperationIntent(operation_id, command.session_id, "paste", text), target)
+
+    def paste_english(self, workflow_id: str, step_id: str, operation_id: str, text: str, target: PasteTarget) -> bool:
+        if not target.direct_selection or not text.strip():
+            return False
+        origin = WorkflowOrigin(workflow_id, step_id)
+        return self._schedule_paste(OutputOperationIntent(operation_id, workflow_id, "paste", text, origin), target)
+
+    def _schedule_paste(self, intent: OutputOperationIntent, target: PasteTarget) -> bool:
+        operation_id = intent.operation_id
         try:
             self._operations.begin(intent)
         except BaseException as exc:
-            logger.error("Could not begin paste session_id=%s: %s", command.session_id, exc)
-            return
+            logger.error("Could not begin paste session_id=%s: %s", intent.workflow_id, exc)
+            return False
         try:
             admitted = self._paste_operations.admit(
-                PasteRequest(operation_id, command.session_id, text, target)
+                PasteRequest(operation_id, intent.workflow_id, intent.text, target, intent.origin)
             )
         except BaseException as exc:
             self._operations.fail(intent, exc)
-            logger.error("Could not admit paste session_id=%s: %s", command.session_id, exc)
-            return
+            logger.error("Could not admit paste session_id=%s: %s", intent.workflow_id, exc)
+            return False
         if not admitted:
-            logger.warning("Ignored overlapping Paste Operation workflow_id=%s", command.session_id)
-            return
+            logger.warning("Ignored overlapping Paste Operation workflow_id=%s", intent.workflow_id)
+            return True
         try:
             self._supervisor.submit(
                 intent.operation_id,
                 lambda: self._paste_operations.execute(intent.operation_id),
-                lambda error: logger.error("Paste failed session_id=%s: %s", command.session_id, error),
+                lambda error: logger.error("Paste failed session_id=%s: %s", intent.workflow_id, error),
                 task_class="interactive",
                 cancellation_hook=lambda: self._paste_operations.request_cancel(intent.operation_id),
             )
         except BaseException as exc:
             self._paste_operations.fail_to_start(intent.operation_id, exc)
-            logger.error("Could not schedule paste session_id=%s: %s", command.session_id, exc)
+            logger.error("Could not schedule paste session_id=%s: %s", intent.workflow_id, exc)
+        return True
 
     def paste_inline(self, text: str, target: PasteTarget, interaction_id: str, operation_id: str) -> None:
         """Dispatch explicit dictation through the shared Paste Operation owner."""
@@ -372,14 +382,21 @@ class ResultOutputRuntimeModule:
         if intent is None:
             return
         result = paste_outcome_result(intent, command.outcome)
-        if result.state in {"failed", "cancelled"} and not (
+        direct = isinstance(intent.origin, WorkflowOrigin) and intent.origin.direct_step_id
+        if not direct and result.state in {"failed", "cancelled"} and not (
             isinstance(intent.origin, InlineOrigin) and result.state == "cancelled"
         ):
             preserved = self._preserve_failed_paste_content(intent, result)
             if preserved is None:
                 return
             result = preserved
-        self._operations.settle(result)
+        settled = self._operations.settle(result)
+        if (direct and settled and self._notifier is not None
+                and command.outcome.delivery == "dispatched_unconfirmed"):
+            message = "已發出貼上指令，請核對原欄位。"
+            if command.outcome.cleanup == "failed":
+                message += "無法復原剪貼簿。"
+            self._notifier.notify("ClipAI", message)
 
     def _preserve_failed_paste_content(
         self,

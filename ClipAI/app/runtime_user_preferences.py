@@ -15,6 +15,7 @@ from ClipAI.core.commands import (
     SpeechSpeedPreferencesCompleted,
     SetInlineInputMode,
     InlineInputModePreferencesCompleted,
+    SetEnglishDirectPaste, EnglishDirectPasteCompleted,
     SetPopupOpacity,
     PopupOpacityPreferencesCompleted,
 )
@@ -33,6 +34,8 @@ UserPreferencesRuntimeCommand: TypeAlias = (
     | EntryPanelDensityPreferencesCompleted
     | SetInlineInputMode
     | InlineInputModePreferencesCompleted
+    | SetEnglishDirectPaste
+    | EnglishDirectPasteCompleted
     | SetPopupOpacity
     | PopupOpacityPreferencesCompleted
 )
@@ -51,6 +54,7 @@ class UserPreferencesRuntimeModule:
         popup_speed_presenter: SpeechSpeedPresenter | None = None,
         speech_speed_presenter: SpeechSpeedPresenter | None = None,
         inline_input_mode_presenter: InlineInputModePresenter | None = None,
+        present_direct_paste: Callable[[bool, bool], None] | None = None,
         popup_opacity_presenters: tuple[PopupOpacityPresenter, ...] = (),
         operation_tracker: OperationTracker | None = None,
         notifier: UserNotifier | None = None,
@@ -62,9 +66,14 @@ class UserPreferencesRuntimeModule:
         self._popup_speed_presenter = popup_speed_presenter
         self._speech_speed_presenter = speech_speed_presenter
         self._inline_input_mode_presenter = inline_input_mode_presenter
+        self._present_direct_paste = present_direct_paste
         self._popup_opacity_presenters = popup_opacity_presenters
         self._operation_tracker = operation_tracker
         self._notifier = notifier
+
+    @property
+    def english_direct_paste(self) -> bool:
+        return self._user_preferences is not None and self._user_preferences.english_direct_paste
 
     def handle(self, command: UserPreferencesRuntimeCommand) -> bool | None:
         if isinstance(command, SetFirstUseHintsEnabled):
@@ -77,9 +86,15 @@ class UserPreferencesRuntimeModule:
             self._begin_preference("entry_panel_density", command.operation_id or uuid.uuid4().hex, density=command.density)
         elif isinstance(command, SetInlineInputMode):
             self._begin_preference("inline_input_mode", command.operation_id or uuid.uuid4().hex, inline_input_mode=command.mode)
+        elif isinstance(command, SetEnglishDirectPaste) and self._user_preferences is not None:
+            update = self._user_preferences.begin_english_direct_paste(command.enabled, command.operation_id)
+            self._schedule_preference(
+                update, EnglishDirectPasteCompleted, "english-direct-paste",
+                "Could not save English Direct Paste. The previous setting is still active.",
+            )
         elif isinstance(command, SetPopupOpacity):
             self._begin_popup_opacity(command)
-        elif isinstance(command, (GuidancePreferencesCompleted, SpeechSpeedPreferencesCompleted, EntryPanelDensityPreferencesCompleted, InlineInputModePreferencesCompleted, PopupOpacityPreferencesCompleted)):
+        elif isinstance(command, (GuidancePreferencesCompleted, SpeechSpeedPreferencesCompleted, EntryPanelDensityPreferencesCompleted, InlineInputModePreferencesCompleted, EnglishDirectPasteCompleted, PopupOpacityPreferencesCompleted)):
             if self._user_preferences is not None:
                 self._project_preferences(self._user_preferences.complete(command.operation_id, command.error))
 
@@ -241,6 +256,8 @@ class UserPreferencesRuntimeModule:
             self._speech_speed_presenter.set_speech_speed(update.speech_speed)
         if self._inline_input_mode_presenter is not None:
             self._inline_input_mode_presenter.set_inline_input_mode(update.inline_input_mode)
+        if self._present_direct_paste is not None:
+            self._present_direct_paste(update.english_direct_paste, update.preference_pending)
         for presenter in self._popup_opacity_presenters:
             presenter.set_popup_opacity(update.popup_opacity)
         if update.error and self._notifier is not None:

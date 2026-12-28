@@ -76,7 +76,12 @@ class JsonUserPreferencesStore:
         opacity = payload.get("popup_opacity")
         if type(opacity) is not int or opacity not in POPUP_OPACITY_PRESETS:
             opacity = DEFAULT_POPUP_OPACITY
-        return UserPreferences(enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language), cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count, cast(SpeechSpeed | None, learning), popup_opacity=opacity)
+        return UserPreferences(
+            enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language),
+            cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count,
+            cast(SpeechSpeed | None, learning), popup_opacity=opacity,
+            english_direct_paste=schema_version == 10 and payload.get("english_direct_paste") is True,
+        )
 
     def save(self, preferences: UserPreferences) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -91,6 +96,8 @@ class JsonUserPreferencesStore:
             "entry_numeric_hint_count": preferences.entry_numeric_hint_count,
             "popup_opacity": preferences.popup_opacity,
         }
+        if preferences.english_direct_paste:
+            payload["english_direct_paste"] = True
         if preferences.learning_speed is not None:
             payload["learning_speed"] = preferences.learning_speed
         if preferences.speech_speed is not None:

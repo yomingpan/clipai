@@ -3800,3 +3800,127 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
     stale = InputTarget("workflow_result", InputDocument("stale", "workflow_result", "missing-workflow", "missing-step"))
     assert not runtime._workflow_module.open_contextual_question(input_target=stale, before_first_projection=transitions.append).accepted
     assert transitions == [workflow_id]
+
+
+@pytest.mark.parametrize("case", [
+    "direct", "notepad", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
+])
+def test_english_direct_shortcut_pipeline(monkeypatch, case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.commands import SetEnglishDirectPaste, WorkflowStepAccepted
+    from ClipAI.core.models import (
+        LLMCompleted, LLMResult, SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource, DirectSelection,
+    )
+    from ClipAI.platform.hotkey import create_hotkey_dispatcher
+    from ClipAI.services.execute_action import ActionExecutor
+    from ClipAI.services.input_resolver import InputResolver
+    from ClipAI.services.prompt_builder import PromptBuilder
+    from ClipAI.services.result_processor import ResultProcessor
+
+    bundle = load_config_bundle()
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=case != "disabled")))
+    notifier = Notifier()
+    runtime, view, supervisor, outputs, _ = make_runtime(
+        config_bundle=bundle, guidance_preferences=prefs, notifier=notifier,
+    )
+    app = {"other_window": "Other", "notepad": "Notepad"}.get(case, "WINWORD")
+    target = PasteTarget("hwnd:20", 20, app, "", 2)
+    runtime.enqueue(ExternalForegroundChanged(target))
+    source = SelectionSource(target.external_ref, "hwnd:21")
+    phrase = "我同意。" if case == "risk" else "早安。"
+    proof = DirectSelection(source, "test", "doc", 3, 3 + len(phrase), phrase, "notepad" if case == "notepad" else "winword")
+    selection = Mock(
+        begin_capture=lambda _target: SelectionCaptureRequest("capture", source),
+        capture=lambda *_args, **_kwargs: (
+            SelectionCaptureOutcome(status="none") if case == "clipboard"
+            else SelectionCaptureOutcome(text=phrase, status="selected")
+        ),
+    )
+    resolver = InputResolver(Mock(read_image=lambda: None, read_text=lambda: phrase), selection)
+    module = runtime._workflow_module
+    module._read_direct_selection = None if case == "unverified" else Mock(return_value=proof)
+    module._input_resolver = resolver
+    module._execute_action = ActionExecutor(
+        input_resolver=resolver,
+        prompt_builder=PromptBuilder(bundle.app.system_prompt, bundle.output_profiles),
+        result_processor=ResultProcessor(bundle.output_profiles),
+        default_temperature=bundle.app.temperature,
+    )
+
+    async def complete(_provider, request, _token, *, stream):
+        if case == "provider_error":
+            raise InputError("Provider failed")
+        result = {"empty": "", "mismatch": "Good morning.\nMore", "filtered": "Good morning.\nInput: extra"}.get(case, "Good morning.")
+        yield LLMCompleted(LLMResult(result, "fake", request.model, "length" if case == "truncated" else "stop"))
+
+    monkeypatch.setattr(FakeProvider, "execute", complete)
+    if case == "menu":
+        runtime.enqueue(StartAction("translate_to_english", "short"))
+    elif case == "long":
+        runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "translate_to_english", "long"))
+    else:
+        dispatcher = create_hotkey_dispatcher(
+            bundle.shortcuts.hotkey_map(), runtime.enqueue, modifier_mode=bundle.app.modifier_mode,
+            timer_factory=lambda *_args: SimpleNamespace(start=lambda: None, cancel=lambda: None),
+        )
+        keys = (SimpleNamespace(name="ctrl_l"), SimpleNamespace(name="alt_l"), SimpleNamespace(char="2", vk=0x32))
+        for key in keys:
+            dispatcher.on_press(key)
+        for key in reversed(keys):
+            dispatcher.on_release(key)
+    runtime.drain_commands()
+    workflow_id = module.foreground_workflow_id
+    controller = workflow(view, workflow_id)
+    step_id = controller.snapshot.active_invocation_id
+    if case == "changed":
+        runtime.enqueue(ExternalForegroundChanged(replace(target, observation_sequence=3)))
+    if case == "direct":
+        runtime.enqueue(SetEnglishDirectPaste(False, "toggle"))
+        runtime.drain_commands()
+        supervisor.work["english-direct-paste:toggle"]()
+        runtime.drain_commands()
+        assert not prefs.english_direct_paste
+    if case == "late":
+        runtime.enqueue(CloseSession(workflow_id))
+        runtime.drain_commands()
+    supervisor.work[step_id]()
+    runtime.drain_commands()
+    paste = runtime._result_output_module._paste_operations
+    if case in {"empty", "truncated", "late", "provider_error"}:
+        assert paste.active is None and not outputs.pasted
+        if case != "late":
+            assert controller.snapshot.status == SessionStatus.FAILED
+        return
+    if case in {"long", "disabled", "menu"}:
+        assert not view.attentions and view.snapshots[-1].content == "Good morning."
+        module._read_direct_selection.assert_not_called()
+        assert paste.active is None
+        return
+    if case in {"unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered"}:
+        assert paste.active is None and "預覽" in view.attentions[-1].message
+        assert view.snapshots[-1].source_preview == view.attentions[-1].message
+        assert view.snapshots[-1].content.startswith("Good morning.")
+        return
+    assert not view.snapshots and paste.active.target.direct_selection == proof
+    request = paste.active
+    if case == "cancel":
+        paste.request_cancel(request.operation_id)
+    elif case == "failed":
+        paste.fail_to_start(request.operation_id, RuntimeError("原選取範圍已變更。"))
+    elif case == "repeat":
+        runtime.enqueue(WorkflowStepAccepted(workflow_id, step_id))
+        runtime.drain_commands()
+        assert paste.active is request
+    supervisor.work[request.operation_id]()
+    runtime.drain_commands()
+    assert outputs.copied == []
+    if case == "failed":
+        assert not outputs.pasted and "已變更" in view.attentions[-1].message
+    elif case == "cancel":
+        assert not outputs.pasted
+    else:
+        assert outputs.pasted == ["Good morning."] and not view.snapshots
+        assert "請核對" in notifier.messages[-1][1]

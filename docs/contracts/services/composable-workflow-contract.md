@@ -88,3 +88,71 @@ Platform 輸出 ordered `ShortcutInputEvent` lifecycle。Runtime 原樣 enqueue�
 Coordinator 是 shortcut sequence policy 與 lifecycle 的單一 owner；
 timeout、waiting、cancellation 與 speech routing state 不得放進 platform
 listener。
+
+
+### English Direct Paste (Beta) — Windows pilot
+
+Only the short physical `translate_to_english` binding on `ctrl+alt+2` may
+request this mode. Shortcut composition, long press, menu/Entry Panel,
+follow-up, retry and speech do not inherit the request. The tray preference
+defaults off. Schema 10 stores only explicit boolean true. Capture the saved
+preference once at shortcut admission. An unchecked preference preserves the
+usual popup route.
+
+The first reviewed vocabulary is exactly **早安。 → Good morning.**, **晚安。 →
+Good night.**, **謝謝你。 → Thank you.** and **明天見。 → See you tomorrow.**
+Source punctuation is significant. The reviewed English result may omit its final period. The provider must finish with the exact reviewed
+plain text, unchanged by presentation cleanup. These pairs constrain this
+experiment only. They never supply a translation or replace provider execution.
+
+WorkflowRuntimeModule binds the explicit intent to the invocation and its
+external selection request before the first projection. The native adapter
+checks only that bound source, never supplies provider input, and cannot
+activate windows. Require the same observed HWND, process, focused document
+pane, build, document, range endpoints and text. In Word require main story and reject
+restricted documents, revisions, fields, tables, form controls and links.
+Only a complete accepted step with matching identity may consume the intent
+once. For eligible operations tray notifications report progress. Otherwise
+retain the canonical result and show the specific reason in the popup header
+and the existing workflow attention surface. Cancellation or unusable output
+must not initiate paste.
+
+ResultOutputRuntimeModule uses the same PasteOperationCoordinator and
+ClipboardTransactionCoordinator for clipboard-based paste. For Word,
+compare the clipboard sequence inside the native write lock and check ownership
+again before range-bound Word PasteSpecial (plain text). No global Ctrl+V,
+manual clipboard fallback, retry, automatic undo or submission is permitted.
+After dispatch report **已發出貼上指令，請核對原欄位。** even if the call returned
+normally. Do not count receipt as successful delivery.
+
+**Notepad manual acceptance.** Both general support lists are empty. On
+Microsoft.WindowsNotepad 11.2609.11.0 x64 the beta can exercise a disposable
+test tab titled `ClipAI-Pilot-<six lowercase hex digits>.txt - 記事本`
+(also accepts the English app title, a hidden file extension and an optional unsaved-change star). Require exactly
+`LEFT <selection> RIGHT` on one line. The standard vocabulary still applies.
+Other tabs and versions preview. Bind the foreground Notepad window, package,
+focused RichEditD2DPT child, editable styles, title, UTF-16 offsets, selection
+and a digest of the bounded single-line document (maximum 128 UTF-16 units).
+Only the existing selection resolver supplies input. The existing Paste
+Operation owner dispatches a single synchronous EM_REPLACESEL with undo enabled
+to the verified child, without clipboard use or window activation. No automatic
+undo. Timeouts after dispatch remain unconfirmed.
+
+Before promotion, select `早安。` in `LEFT 早安。 RIGHT`, enable the tray beta,
+press physical Ctrl+Alt+2 and confirm `LEFT Good morning. RIGHT`. A single
+Ctrl+Z must restore the complete original. Repeat with the other reviewed
+pairs and compare against the regular preview path. A native undo-available
+flag alone is insufficient.
+
+**Acceptance gate.** The production build allowlist starts empty. Before
+adding a Word build, test a release candidate restricted to that build in a
+disposable unsaved editable Word document. Select each exact phrase between
+unchanged sentinels, press the real shortcut, check the complete document and
+press Ctrl+Z once immediately. Verify exact restoration including formatting.
+Repeat with the preference off and manual paste from the popup. Record each
+build and field type, time from trigger through verification (including waiting,
+corrections and recovery), verified successes / attempted tasks and complete
+one-step restorations / attempted undos. Separately exercise changed selection,
+field, foreground, clipboard, cancellation and late completions. Missing desktop,
+provider or undo evidence leaves the build unsupported. Never test on existing
+documents or substitute simulated timing for desktop evidence.

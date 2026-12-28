@@ -408,3 +408,84 @@ def test_completion_is_emitted_after_transaction_and_membership_release() -> Non
 
     assert len(completions) == 1
     assert clipboard.value == "fallback"
+
+
+def test_word_paste_never_retargets_or_overwrites_later_clipboard():
+    from dataclasses import replace
+    from ClipAI.core.models import SelectionSource, DirectSelection, WorkflowOrigin
+
+    class GuardedClipboard(Clipboard):
+        def write_transient_if_unchanged(self, text, expected_sequence):
+            if case == "during_snapshot":
+                self.write_text("user")
+            if self.sequence != expected_sequence:
+                return 0
+            self.write_transient_text(text)
+            return self.sequence
+
+    source = SelectionSource(TARGET.external_ref, "hwnd:11")
+    proof = DirectSelection(source, "tested", "document", 2, 5, "早安。", "winword")
+    target = replace(TARGET, application_name="WINWORD", direct_selection=proof)
+    for case in ("before_dispatch", "after_dispatch", "during_snapshot", "cancel", "ok"):
+        clipboard = GuardedClipboard()
+        keyboard = Dispatcher()
+        completions, calls = [], []
+
+        def dispatch(expected, cancellation, owns):
+            assert expected == proof
+            if case == "before_dispatch":
+                clipboard.write_text("user")
+            if not owns():
+                raise PasteFailure("clipboard_unavailable", "changed")
+            calls.append(clipboard.value)
+            if case == "after_dispatch":
+                clipboard.write_text("user")
+            return PasteDispatchReceipt("dispatched_unconfirmed")
+
+        paste = PasteOperationCoordinator(
+            clipboard_transactions=ClipboardTransactionCoordinator(clipboard),
+            dispatcher=keyboard, completion_sink=completions.append, word_dispatch=dispatch,
+        )
+        assert paste.admit(PasteRequest("op", "wf", "Good morning.", target, WorkflowOrigin("wf", "step")))
+        if case == "cancel":
+            paste.request_cancel("op")
+        paste.execute("op")
+        paste.execute("op")
+        assert keyboard.calls == 0 and len(completions) == 1
+        dispatched = case in ("after_dispatch", "ok")
+        assert calls == (["Good morning."] if dispatched else [])
+        assert (completions[0].outcome.delivery == "dispatched_unconfirmed") is dispatched
+        assert clipboard.value == ("original" if case in ("ok", "cancel") else "user")
+
+
+def test_english_direct_exact_vocabulary_and_source_boundary():
+    from dataclasses import replace
+    from ClipAI.core.models import InputTarget, SelectionCaptureRequest, SelectionSource, DirectSelection, WorkflowStep
+    from ClipAI.services.english_direct_paste import bind_english_paste
+
+    target = replace(TARGET, application_name="WINWORD")
+    source = SelectionSource(target.external_ref, "hwnd:11")
+    external = InputTarget("external_text", selection_request=SelectionCaptureRequest("capture", source))
+    for phrase, translation in (
+        ("早安。", "Good morning."), ("晚安。", "Good night."),
+        ("謝謝你。", "Thank you."), ("明天見。", "See you tomorrow."),
+    ):
+        proof = DirectSelection(source, "tested", "document", 0, len(phrase), phrase, "winword")
+        intent = bind_english_paste("step", external, target, lambda _: proof)
+        step = WorkflowStep(
+            "step", "translate_to_english", "English", phrase, translation, "plain_text",
+            input_source="selection", provider_text_unchanged=True,
+        )
+        assert not intent.preview_reason(step, target)
+        assert not intent.preview_reason(replace(step, result_text=translation.removesuffix(".")), target)
+        for mismatch in (
+            replace(step, input_source="screenshot"), replace(step, input_source="clipboard"),
+            replace(step, action_id="other"), replace(step, input_text=""),
+            replace(step, result_text=translation + " "), replace(step, result_text=""),
+            replace(step, press_type="long"), replace(step, output_profile="markdown"),
+        ):
+            assert intent.preview_reason(mismatch, target)
+    for text in ("早安", "同意。", "匯款。", "早安。" * 50, "早安。\n晚安。"):
+        proof = DirectSelection(source, "tested", "document", 0, len(text), text, "winword")
+        intent = bind_english_paste("step", external, target, lambda _: proof)
+        assert intent.preview_reason(replace(step, input_text=text), target)

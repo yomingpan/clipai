@@ -111,6 +111,8 @@ class TrayController:
         on_enable_voice: Callable[[], None] | None = None,
         on_disable_voice: Callable[[], None] | None = None,
         on_set_voice_language: Callable[[VoiceLanguage], None] | None = None,
+        english_direct_paste: bool = False,
+        on_set_direct_paste: Callable[[bool], None] | None = None,
         popup_opacity: PopupOpacityState | None = None,
         on_set_popup_opacity: Callable[[int], None] | None = None,
         inline_input_mode: InlineInputModeState | None = None,
@@ -146,6 +148,9 @@ class TrayController:
         self._on_enable_voice = on_enable_voice
         self._on_disable_voice = on_disable_voice
         self._on_set_voice_language = on_set_voice_language
+        self._direct_paste = english_direct_paste
+        self._direct_pending = False
+        self._on_set_direct_paste = on_set_direct_paste
         self._popup_opacity = popup_opacity
         self._on_set_popup_opacity = on_set_popup_opacity
         self._inline_input_mode = inline_input_mode
@@ -182,6 +187,13 @@ class TrayController:
         popup_opacity_menu = self._build_popup_opacity_menu(pystray)
         if popup_opacity_menu is not None:
             menu_items.append(popup_opacity_menu)
+        if self._on_set_direct_paste is not None:
+            menu_items.append(pystray.MenuItem(
+                "English Direct Paste (Beta)",
+                lambda _icon, _item: self._toggle_direct_paste(),
+                checked=lambda _item: self._direct_paste,
+                enabled=lambda _item: not self._direct_pending,
+            ))
         if self._on_set_automatic_pause is not None:
             menu_items.append(pystray.MenuItem(
                 "Pause Automatic Read-Aloud",
@@ -600,6 +612,15 @@ class TrayController:
     def set_voice_projection(self, projection: VoiceProjection) -> None:
         self._voice = projection
         self._refresh_menu()
+
+    def _toggle_direct_paste(self) -> None:
+        if not self._direct_pending and self._on_set_direct_paste is not None:
+            self._on_set_direct_paste(not self._direct_paste)
+
+    def set_direct_paste(self, enabled: bool, pending: bool) -> None:
+        if (self._direct_paste, self._direct_pending) != (enabled, pending):
+            self._direct_paste, self._direct_pending = enabled, pending
+            self._refresh_menu()
 
     def set_popup_opacity(self, state: PopupOpacityState) -> None:
         if self._popup_opacity != state:

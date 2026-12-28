@@ -83,6 +83,9 @@ class SystemClipboard:
     def write_text(self, text: str) -> None:
         _replace_clipboard(_text_snapshot(text, private=False))
 
+    def write_transient_if_unchanged(self, text: str, expected_sequence: int) -> int:
+        return _replace_sequence(_transient_text_snapshot(text), expected_sequence=expected_sequence)
+
     def write_transient_text(self, text: str) -> None:
         _replace_clipboard(_transient_text_snapshot(text))
 
@@ -145,6 +148,12 @@ def _replace_clipboard(
     *,
     expected_sequence: int | None = None,
 ) -> bool:
+    return bool(_replace_sequence(snapshot, expected_sequence=expected_sequence))
+
+
+def _replace_sequence(
+    snapshot: WindowsClipboardSnapshot, *, expected_sequence: int | None,
+) -> int:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     _configure_clipboard_functions(user32, kernel32)
@@ -153,7 +162,7 @@ def _replace_clipboard(
     transferred: set[int] = set()
     try:
         if expected_sequence is not None and int(user32.GetClipboardSequenceNumber()) != expected_sequence:
-            return False
+            return 0
         handles = [
             (item.format_id, _global_memory(item.data, kernel32))
             for item in snapshot.formats
@@ -164,7 +173,7 @@ def _replace_clipboard(
             if not user32.SetClipboardData(clipboard_format, handle):
                 raise ctypes.WinError()
             transferred.add(handle)
-        return True
+        return int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None else 1
     finally:
         user32.CloseClipboard()
         for _format, handle in handles:

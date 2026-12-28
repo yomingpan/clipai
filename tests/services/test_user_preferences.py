@@ -236,3 +236,27 @@ def test_popup_opacity_shares_the_save_gate_and_recovers_after_failure() -> None
     assert coordinator.complete("retry").popup_opacity.percent == 90
     assert UserPreferencesCoordinator(store).popup_opacity_state.percent == 90
     assert coordinator.begin_set_popup_opacity(0, "invalid").ignored
+
+
+def test_english_direct_paste_persistence_requires_boolean_opt_in(tmp_path):
+    import json
+    from ClipAI.platform.user_preferences import JsonUserPreferencesStore
+
+    path = tmp_path / "prefs.json"
+    store = JsonUserPreferencesStore(path)
+    coordinator = UserPreferencesCoordinator(store)
+    assert not coordinator.english_direct_paste
+    for enabled in (True, False):
+        update = coordinator.begin_english_direct_paste(enabled, str(enabled))
+        assert update.work and coordinator.english_direct_paste != enabled
+        assert not coordinator.execute(update.work)
+        coordinator.complete(update.work.operation_id)
+        assert UserPreferencesCoordinator(store).english_direct_paste is enabled
+    data = json.loads(path.read_text())
+    data["english_direct_paste"] = 1
+    path.write_text(json.dumps(data))
+    assert not store.load().english_direct_paste
+    coordinator = UserPreferencesCoordinator(MemoryStore(fail=True))
+    update = coordinator.begin_english_direct_paste(True, "fail")
+    assert "English Direct Paste" in coordinator.execute(update.work)
+    assert not coordinator.english_direct_paste

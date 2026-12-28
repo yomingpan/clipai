@@ -715,3 +715,31 @@ def test_tray_popup_opacity_menu_projects_saved_and_pending_values(monkeypatch) 
         assert dim.checked(None) and opaque.enabled(None)
     finally:
         tray.stop()
+
+
+def test_english_direct_tray_position_and_saved_state(monkeypatch):
+    from ClipAI.core.models import PopupOpacityState
+    monkeypatch.setitem(sys.modules, "pystray", Pystray)
+    requests = []
+    tray = TrayController(
+        lambda: None, popup_opacity=PopupOpacityState(), on_set_popup_opacity=lambda _: None,
+        on_set_direct_paste=requests.append, on_open_provider_settings=lambda: None,
+    )
+    tray.start()
+    try:
+        items = [item for item in tray._icon.menu.items if item is not Menu.SEPARATOR]
+        index = next(i for i, item in enumerate(items) if item.text == "English Direct Paste (Beta)")
+        assert items[index-1].text(None).startswith("Popup Opacity")
+        assert items[index+1].text.startswith("Settings & Models")
+        toggle = items[index]
+        assert not toggle.checked(None)
+        toggle.action(None, None)
+        tray.set_direct_paste(False, True)
+        assert not toggle.enabled(None) and not toggle.checked(None)
+        toggle.action(None, None)
+        tray.set_direct_paste(True, False)
+        assert toggle.enabled(None) and toggle.checked(None)
+        toggle.action(None, None)
+        assert requests == [True, False]
+    finally:
+        tray.stop()

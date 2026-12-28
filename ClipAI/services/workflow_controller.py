@@ -337,6 +337,7 @@ class WorkflowController:
         provider: str = "",
         model: str = "",
         show_guidance_hint: bool = False,
+        provider_text_unchanged: bool = False,
     ) -> SessionSnapshot | None:
         with self._lock:
             if self._snapshot.active_invocation_id != invocation.invocation_id or self._active_token.is_cancelled:
@@ -363,6 +364,7 @@ class WorkflowController:
                 press_type=invocation.press_type,
                 presentation=presentation,
                 input_source=document.source,
+                provider_text_unchanged=provider_text_unchanged,
                 feedback_contract=action.feedback_contract,
                 action_version=action.version_id,
                 provider=provider,
@@ -397,6 +399,18 @@ class WorkflowController:
         if self._on_step_accepted is not None:
             self._on_step_accepted(snapshot.session_id, step.step_id)
         return snapshot
+
+    def preview_instead_of_paste(self, step_id: str, reason: str) -> bool:
+        """Keep the reason visible above canonical text, independent of transient tooltips."""
+        with self._lock:
+            index = self._snapshot.displayed_step_index
+            if (self._snapshot.status is not SessionStatus.COMPLETED or index < 0
+                    or self._snapshot.steps[index].step_id != step_id):
+                return False
+            self._snapshot = self._snapshot.evolve(source_preview=reason)
+            snapshot = self._snapshot
+        self._presenter.render(snapshot)
+        return True
 
     def fail(self, invocation_id: str, message: str) -> SessionSnapshot | None:
         with self._lock:

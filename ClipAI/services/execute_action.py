@@ -135,6 +135,10 @@ class ActionExecutor:
             ) is None:
                 return
             result = await self._complete_provider_for_invocation(request, invocation.invocation_id, token, binding, action.stream, workflow)
+            if invocation.english_direct_paste and (
+                not result.text.strip() or result.finish_reason not in (None, "stop", "STOP", "end_turn")
+            ):
+                raise ClipAIError("未取得完整的英文譯文，已停止貼上。")
             if workflow.update(
                 invocation.invocation_id,
                 SessionStatus.PROCESSING_RESULT,
@@ -147,6 +151,8 @@ class ActionExecutor:
                     result.text, action.output_profile, source_text=document.text if document.image is None else "",
                 ),
             )
+            if invocation.english_direct_paste and not processed.text.strip():
+                raise ClipAIError("未取得可核對的英文譯文，已停止貼上。")
             show_guidance_hint = self._consume_guidance_hint(action, invocation)
 
             def publish_popup(routed: ProcessedResult) -> None:
@@ -160,6 +166,7 @@ class ActionExecutor:
                     provider=result.provider,
                     model=result.model,
                     show_guidance_hint=show_guidance_hint,
+                    provider_text_unchanged=invocation.english_direct_paste and routed.text == result.text,
                 )
                 if (
                     completed is not None

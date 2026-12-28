@@ -7,7 +7,9 @@ from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, Acti
 from ClipAI.core.commands import CancelInlineDictation, DismissInlineDictationTerminal, ToggleInlineDictation, ConfirmInlineDictation, InlineDictationRefineSettled, InlineDictationRefineCancelAccepted, InlineDictationRefineCancelTimedOut, VoiceFinalizeWatchdogExpired
 from ClipAI.core.commands import SetInlineInputMode, InlineInputModePreferencesCompleted
 from ClipAI.core.commands import CopyInlineDictation, InlineDictationCopyCompleted
-from ClipAI.core.models import InlineOrigin
+from dataclasses import replace
+from ClipAI.core.models import InlineOrigin, WorkflowOrigin
+from ClipAI.services.english_direct_paste import english_shortcut
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import cast
@@ -24,7 +26,7 @@ from ClipAI.app.runtime_provider_configuration import ProviderConfigurationRunti
 from ClipAI.app.runtime_personal_styles import PersonalStyleRuntimeCommand, PersonalStyleRuntimeModule
 from ClipAI.app.runtime_shortcut_guide import ShortcutGuideRuntimeCommand, ShortcutGuideRuntimeModule
 from ClipAI.app.runtime_action_feedback import ActionFeedbackRuntimeCommand, ActionFeedbackRuntimeModule
-from ClipAI.core.commands import PopupOpacityPreferencesCompleted, SetPopupOpacity
+from ClipAI.core.commands import EnglishDirectPasteCompleted, SetEnglishDirectPaste, PopupOpacityPreferencesCompleted, SetPopupOpacity
 from ClipAI.app.runtime_user_preferences import UserPreferencesRuntimeCommand, UserPreferencesRuntimeModule
 from ClipAI.app.runtime_action_language import ActionLanguageRuntimeCommand, ActionLanguageRuntimeModule
 from ClipAI.app.runtime_managed_update import ManagedUpdateRuntimeCommand, ManagedUpdateRuntimeModule
@@ -46,7 +48,7 @@ _WORKFLOW_COMMANDS = (StartAction, ExpireInputRecovery, UseWorkflowClipboard, Op
 _OUTPUT_COMMANDS = (CopyResult, PasteResult, ArchiveResult, ToggleSpeech, SetPopupSpeechSpeed, SetAutomaticSpeechPaused, SpeakAcceptedResult, SpeakSelectionOrClipboard, ExportDiagnostics)
 _PROVIDER_COMMANDS = (SelectProviderModel, SelectProvider, ReloadConfiguration, OpenProviderSettings, CloseProviderSettings, ValidateAndSaveProviderSettings, RefreshProviderModels, ProviderConfigurationResult)
 _ACTION_FEEDBACK_COMMANDS = (SubmitActionFeedback, ActionFeedbackCompleted)
-_USER_PREFERENCES_COMMANDS = (SetFirstUseHintsEnabled, ResetFirstUseHints, GuidancePreferencesCompleted, SetSpeechSpeed, SpeechSpeedPreferencesCompleted, SetEntryPanelDensity, EntryPanelDensityPreferencesCompleted, SetInlineInputMode, InlineInputModePreferencesCompleted, SetPopupOpacity, PopupOpacityPreferencesCompleted)
+_USER_PREFERENCES_COMMANDS = (SetFirstUseHintsEnabled, ResetFirstUseHints, GuidancePreferencesCompleted, SetSpeechSpeed, SpeechSpeedPreferencesCompleted, SetEntryPanelDensity, EntryPanelDensityPreferencesCompleted, SetInlineInputMode, InlineInputModePreferencesCompleted, SetPopupOpacity, PopupOpacityPreferencesCompleted, SetEnglishDirectPaste, EnglishDirectPasteCompleted)
 _ACTION_LANGUAGE_COMMANDS = (SelectActionLanguagePack, ActionLanguagePackSelectionCompleted)
 _SHORTCUT_GUIDE_COMMANDS = (OpenShortcutGuide, CloseShortcutGuide, SelectShortcutGuideItem)
 _PERSONAL_STYLE_COMMANDS = (OpenPersonalStyles, ClosePersonalStyles, ImportPersonalStyle, SelectPersonalStyle, PersonalStyleOperationCompleted)
@@ -120,6 +122,7 @@ class AppRuntime:
         self._managed_update_module = managed_update
         self._background_components = background_components
         self._workflow_module.bind_user_control(self._user_control)
+        self._workflow_module.bind_direct_output(result_output)
         self._result_output_module.bind_user_control(self._user_control)
         self._provider_configuration_module.bind_user_control(self._user_control)
         self._commands: queue.Queue[object] = queue.Queue()
@@ -261,6 +264,9 @@ class AppRuntime:
             if isinstance(command, ShortcutPressInvoked):
                 resolved = self._workflow_module.resolve_shortcut(command)
                 if resolved is not None:
+                    if (english_shortcut(command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey)
+                            and isinstance(resolved, StartAction) and self._user_preferences_module.english_direct_paste):
+                        resolved = replace(resolved, english_direct_paste=True)
                     self._route(resolved)
             elif isinstance(command, ShortcutAttemptRejected):
                 self._workflow_module.reject_shortcut_attempt()
@@ -352,6 +358,9 @@ class AppRuntime:
             if isinstance(command.origin, InlineOrigin):
                 if self._voice_input_module is not None:
                     self._voice_input_module.handle_inline_paste_completion(command)
+                return
+            if isinstance(command.origin, WorkflowOrigin) and command.origin.direct_step_id:
+                self._workflow_module.finish_direct_paste(command)
                 return
             disposition = self._workflow_module.observe_paste_completion(command)
             if disposition == "closed":

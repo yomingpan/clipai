@@ -8,7 +8,7 @@ from typing import Literal
 
 from ClipAI.core.commands import PasteOperationCompleted
 from ClipAI.core.errors import CancelledError, PASTE_FAILURE_MESSAGES, PasteFailure
-from ClipAI.core.models import PasteDispatchReceipt, PasteOutcome, PasteRequest
+from ClipAI.core.models import PasteDispatchReceipt, PasteOutcome, PasteRequest, DirectSelection, WorkflowOrigin
 from ClipAI.core.ports import TargetedPasteOutput
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.clipboard_transaction import ClipboardTransactionCoordinator, TemporaryTextResult
@@ -26,9 +26,13 @@ class PasteOperationCoordinator:
         clipboard_transactions: ClipboardTransactionCoordinator,
         dispatcher: TargetedPasteOutput,
         completion_sink: Callable[[PasteOperationCompleted], None],
+        notepad_dispatch: Callable[[DirectSelection, str, CancellationToken], PasteDispatchReceipt] | None = None,
+        word_dispatch: Callable[[DirectSelection, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
     ) -> None:
         self._clipboard_transactions = clipboard_transactions
         self._dispatcher = dispatcher
+        self._word_dispatch = word_dispatch
+        self._notepad_dispatch = notepad_dispatch
         self._completion_sink = completion_sink
         self._active: _ActivePaste | None = None
         self._lock = threading.RLock()
@@ -93,12 +97,33 @@ class PasteOperationCoordinator:
             request.target.process_id,
         )
         try:
-            transaction = self._clipboard_transactions.use_temporary_text(
-                request.operation_id,
-                request.text,
-                lambda: self._dispatch(active),
-                active.cancellation,
-            )
+            proof = request.target.direct_selection
+            direct = isinstance(request.origin, WorkflowOrigin) and request.origin.direct_step_id
+            if direct or proof is not None:
+                if (not direct or proof is None
+                        or request.origin.workflow_id != request.workflow_id
+                        or proof.application != request.target.application_name.casefold()
+                        or proof.source.window.window_token != request.target.window_token
+                        or proof.source.window.process_id != request.target.process_id):
+                    raise PasteFailure("target_changed", "無法驗證原選取欄位。")
+                if proof.application == "notepad" and self._notepad_dispatch is not None:
+                    try:
+                        receipt = self._notepad_dispatch(proof, request.text, active.cancellation)
+                        transaction = TemporaryTextResult(value=receipt)
+                    except (CancelledError, PasteFailure) as error:
+                        transaction = TemporaryTextResult(error=error)
+                elif proof.application == "winword" and self._word_dispatch is not None:
+                    dispatch = self._word_dispatch
+                    transaction = self._clipboard_transactions.use_temporary_text(
+                        request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                        guarded_work=lambda owns: dispatch(proof, active.cancellation, owns),
+                    )
+                else:
+                    raise PasteFailure("target_changed", "尚未確認此版本可一次復原。")
+            else:
+                transaction = self._clipboard_transactions.use_temporary_text(
+                    request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                )
             logger.info(
                 "Paste trace stage=cleanup operation_id=%s workflow_id=%s "
                 "cleanup=%s dispatch_receipt=%s cancelled=%s error_type=%s",
@@ -134,6 +159,8 @@ class PasteOperationCoordinator:
 
     def _dispatch(self, active: _ActivePaste) -> PasteDispatchReceipt:
         request = active.request
+        if request.target.direct_selection is not None:
+            raise PasteFailure("target_changed", "直接貼上不可切換至目前游標。")
         logger.info(
             "Paste trace stage=dispatch_started operation_id=%s workflow_id=%s "
             "target_window=%s target_process_id=%s",

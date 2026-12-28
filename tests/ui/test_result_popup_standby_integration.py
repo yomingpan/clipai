@@ -143,3 +143,25 @@ def test_withdrawn_owned_dialog_stops_blocking_refill():
     finally:
         presenter.stop()
         presenter._destroy_root()
+
+
+def test_english_direct_fallback_shows_full_reason_without_changing_result():
+    from ClipAI.core.models import WorkflowAttention
+    from ClipAI.services.english_direct_paste import UNVERIFIED
+
+    presenter = make_presenter(standby=False)
+    try:
+        snapshot = replace(
+            fixture_snapshot("word-preview"), action_id="translate_to_english", content="Good morning.",
+            source_preview=UNVERIFIED, result_completeness="complete",
+        )
+        presenter.render(snapshot)
+        presenter.present_workflow_attention(WorkflowAttention("warning", snapshot.session_id, UNVERIFIED))
+        presenter._drain_updates()
+        presenter._root.update_idletasks()
+        surface = presenter._views[snapshot.session_id].surface
+        assert surface.source_label.cget("text") == UNVERIFIED
+        assert surface.semantic_content() == snapshot.content
+    finally:
+        presenter.stop()
+        presenter._destroy_root()
