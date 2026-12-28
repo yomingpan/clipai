@@ -181,7 +181,22 @@ def test_long_press_uses_variant_prompt() -> None:
     assert resolved.output_profile == "english_improvement"
     assert resolved.prompt.index("Start with one polished full rewrite") < resolved.prompt.index("Then focus on")
     assert "do not invent a complete sentence or unsupported context" in resolved.prompt
-    assert "up to three improvements" in resolved.prompt
+    from ClipAI.services.prompt_builder import PromptBuilder
+
+    request = PromptBuilder(output_profiles=bundle.output_profiles).build(
+        resolved, "I suggest to start with a small pilot.", model="fake", default_temperature=0.2,
+    )
+    system, user = (message.content for message in request.messages)
+    assert "Lead with the rewrite" in system
+    assert "under Full Rewrite in plain text" in system
+    assert "Fix every genuine issue across all paragraphs" in user
+    assert "Never compare whole paragraphs" in user
+    assert "one high-value improvement" in user
+    assert "second or third only if independently necessary" in user
+    assert "exactly one short, reusable English chunk or pattern" in user
+    assert "without inventing a correction" in user
+    assert "commitment, condition or ambiguity" in user
+    assert "never add bold or strikethrough" in user
     assert "most important first" in resolved.prompt
     assert resolved.feedback_contract is not None
     assert resolved.feedback_contract.ai_help_label == "找出最影響英文自然度與清晰度的問題，提供改寫與可重用句型"
@@ -198,6 +213,28 @@ def test_long_press_uses_variant_prompt() -> None:
         "## Useful Patterns",
     )
     assert resolved.feedback_contract != catalog.resolve("english_companion", "short").feedback_contract
+
+
+def test_long_press_keeps_the_full_rewrite_clean_and_highlights_only_the_lesson() -> None:
+    from ClipAI.services.result_processor import ResultProcessor
+
+    bundle = load_config_bundle()
+    shortcut = bundle.shortcuts.definition("english_companion")
+    assert shortcut.hotkey == "ctrl+alt+8"
+    action = bundle.actions.resolve(shortcut.action_id, "long")
+    source = "Our team have review the results.\n\nWe suggest to start small before we expands."
+    rewrite = "Our team has reviewed the results.\n\nWe suggest starting small before we expand."
+    answer = (
+        f"## Full Rewrite\n\n{rewrite}\n\n## Key Improvements\n\n"
+        "1. 原句：suggest to start\n  改句：suggest starting\n"
+        "  原因：suggest 後面用 V-ing 表達建議。\n\n"
+        "## Useful Patterns\n\nI suggest starting small."
+    )
+    doc = ResultProcessor(bundle.output_profiles).process(
+        answer, action.output_profile, source_text=source,
+    ).document
+    assert doc.rewrite_text == rewrite
+    assert [span.text for block in doc.blocks for span in block.spans if span.style == "bold"] == ["starting"]
 
 
 def test_ctrl_alt_u_resolves_capture_and_express_as_distinct_learning_intents() -> None:
