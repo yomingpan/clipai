@@ -14,10 +14,10 @@ from ClipAI.core.commands import (
     EntryPanelSlotSelected,
     EntryPanelToggleDensity,
     RetryEntryPanelInput,
-    SetEnglishDirectPaste,
+    SetActionDirectPaste,
     UseEntryPanelClipboard,
 )
-from ClipAI.core.models import CLIPBOARD_IMAGE_LABEL, EntryInputSourcePreview, EntryPanelOption, EntryPanelSnapshot, PopupBounds, PressType
+from ClipAI.core.models import CLIPBOARD_IMAGE_LABEL, EntryActionRef, EntryInputSourcePreview, EntryPanelOption, EntryPanelSnapshot, PopupBounds, PressType
 from ClipAI.core.ports import DisplayMetricsReader, NativeWindowSurface
 from ClipAI.ui.base_dialog import (
     ACTION_COLOR,
@@ -67,12 +67,11 @@ class EntryPanelIntentAdapter:
             self._selection_pending = False
         self._snapshot = snapshot
 
-    def set_english_output(self, direct: bool) -> None:
-        self._command_sink(SetEnglishDirectPaste(direct, uuid.uuid4().hex))
+    def set_action_output(self, action: EntryActionRef, direct: bool) -> None:
+        self._command_sink(SetActionDirectPaste(action, direct, uuid.uuid4().hex))
 
     def select(
         self, option: EntryPanelOption, *, press: PressType = "short",
-        paste_selection_once: bool = False,
     ) -> None:
         snapshot = self._snapshot
         if (
@@ -80,7 +79,6 @@ class EntryPanelIntentAdapter:
             or not option.enabled
             or option.pending
             or self._selection_pending
-            or (paste_selection_once and not option.can_paste_selection_once)
         ):
             return
         action = (
@@ -91,7 +89,7 @@ class EntryPanelIntentAdapter:
         if action is not None:
             self._selection_pending = True
             self._command_sink(
-                EntryPanelActionSelected(snapshot.panel_id, action, paste_selection_once)
+                EntryPanelActionSelected(snapshot.panel_id, action)
             )
         elif option.slot is not None:
             self._command_sink(EntryPanelSlotSelected(snapshot.panel_id, option.slot))
@@ -742,7 +740,7 @@ class UnifiedEntryPanelDialog:
             else:
                 preview_label.grid(row=0, column=1, padx=(4, 12), pady=7, sticky="ne")
             interactive_widgets.append(preview_label)
-        if option.can_paste_selection_once and not recent:
+        if option.can_set_direct_paste and not recent:
             output_menu = tk.Menu(card, tearoff=False)
 
             def open_output() -> None:
@@ -750,13 +748,21 @@ class UnifiedEntryPanelDialog:
                     return
                 self._cancel_key_hold()
                 output_menu.delete(0, "end")
-                for direct, label in ((False, "預覽"), (True, "直接貼上")):
-                    current = direct == latest_option.direct_paste_enabled
-                    output_menu.add_command(
-                        label=f"✓ {label}" if current else label,
-                        state="disabled" if current else "normal",
-                        command=lambda direct=direct: self._intent.set_english_output(direct),
-                    )
+                def add_modes(action: EntryActionRef, enabled: bool, prefix: str = "") -> None:
+                    for direct, label in ((False, "預覽"), (True, "直接貼上")):
+                        current = direct == enabled
+                        output_menu.add_command(
+                            label=f"{'✓ ' if current else ''}{prefix}{label}",
+                            state="disabled" if current else "normal",
+                            command=lambda direct=direct: self._intent.set_action_output(action, direct),
+                        )
+
+                long_action = latest_option.long_action if latest_option.long_direct_paste_available else None
+                if latest_option.action is not None:
+                    add_modes(latest_option.action, latest_option.direct_paste_enabled, "短按 " if long_action else "")
+                if long_action is not None:
+                    output_menu.add_separator()
+                    add_modes(long_action, latest_option.long_direct_paste_enabled, "長按 ")
                 try:
                     output_menu.tk_popup(
                         more_output.winfo_rootx(),
@@ -774,7 +780,7 @@ class UnifiedEntryPanelDialog:
             tk.Misc.configure(more_output, takefocus=1)
             for key in ("<Return>", "<space>"):
                 tk.Misc.bind(more_output, key, open_output_with_key, add="+")
-            tooltip = _Tooltip(more_output, "翻譯成英文的輸出選項", self._schedule_lifecycle)
+            tooltip = _Tooltip(more_output, "輸出選項", self._schedule_lifecycle)
             more_output.bind("<Destroy>", tooltip._hide, add="+")
         tile_tooltip = None
         if recent:
@@ -1220,7 +1226,7 @@ def _body_render_key(snapshot: EntryPanelSnapshot) -> tuple[object, ...]:
                 option.long_label,
                 option.category_id,
                 option.opens_preview,
-                option.can_paste_selection_once,
+                option.can_set_direct_paste,
             )
             for option in snapshot.options
         ),

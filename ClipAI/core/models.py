@@ -126,6 +126,20 @@ class ActionStartAdmission:
         return self.state == "accepted"
 
 
+ENGLISH_TRANSLATION = EntryActionRef("translate_to_english", "short")
+DIRECT_REPLACEMENT_ACTIONS = frozenset({
+    ENGLISH_TRANSLATION,
+    EntryActionRef("translate_to_english", "long"),
+    EntryActionRef("translate_to_traditional_chinese", "short"),
+    EntryActionRef("personal_style_informal", "short"),
+    EntryActionRef("personal_style_oral", "short"),
+    EntryActionRef("personal_style_presentation", "short"),
+    EntryActionRef("intent_preserving_dictation_editor", "short"),
+    EntryActionRef("shorten_content", "short"),
+    EntryActionRef("shorten_content", "long"),
+})
+
+
 @dataclass(frozen=True)
 class EntryPanelOption:
     slot: int | None
@@ -140,8 +154,10 @@ class EntryPanelOption:
     long_label: str = ""
     command: Literal["open_contextual_question"] | None = None
     opens_preview: bool = False
-    can_paste_selection_once: bool = False
+    can_set_direct_paste: bool = False
     direct_paste_enabled: bool = False
+    long_direct_paste_available: bool = False
+    long_direct_paste_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -677,6 +693,7 @@ class UserPreferences:
     learning_speed: SpeechSpeed | None = None
     popup_opacity: int = DEFAULT_POPUP_OPACITY
     english_direct_paste: bool = False
+    direct_replacement_actions: frozenset[EntryActionRef] = frozenset()
 
 
 @dataclass(frozen=True)

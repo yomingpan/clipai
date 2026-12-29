@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from ClipAI.core.errors import PasteFailure
 from ClipAI.core.commands import AppCommand, ShortcutPressInvoked, StartAction
-from ClipAI.core.models import DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
+from ClipAI.core.models import ENGLISH_TRANSLATION, EntryActionRef, DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
 
 # Word uses a deliberately closed vocabulary. No inference from length, confidence or profile.
 _TRANSLATIONS = {
@@ -26,6 +26,7 @@ class EnglishPasteIntent:
     reason: str = ""
     operation_id: str = ""
     panel_selection: bool = False
+    action: EntryActionRef = ENGLISH_TRANSLATION
 
     def captured_native_input(self) -> InputDocument | None:
         proof = self.target.direct_selection if self.target else None
@@ -45,13 +46,13 @@ class EnglishPasteIntent:
         return result + "\n" * max(0, trailing - provided)
 
     def preview_reason(self, step: WorkflowStep, current: PasteTarget | None) -> str:
-        if (step.step_id != self.step_id or step.parent_step_id or step.press_type != "short"
-                or step.action_id != "translate_to_english"):
+        if (step.step_id != self.step_id or step.parent_step_id
+                or EntryActionRef(step.action_id, step.press_type) != self.action):
             return "原操作已變更，已改為預覽。"
-        if step.input_source != "selection":
-            return "來源不是外部選取文字，已改為預覽。"
         if self.reason:
             return self.reason
+        if step.input_source != "selection":
+            return "來源不是外部選取文字，已改為預覽。"
         if self.target is None:
             return WINDOW_CHANGED
         expected = replace(self.target, direct_selection=None)
@@ -69,12 +70,14 @@ class EnglishPasteIntent:
             if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
                 return "無法核對完整純文字譯文，已改為預覽。"
             replacement = self.replacement_text(step)
-            if (replacement.count("\n") != source.count("\n")
-                    or replacement.rstrip("\n").count("\n") != source.rstrip("\n").count("\n")):
+            if (self.action == ENGLISH_TRANSLATION and (replacement.count("\n") != source.count("\n")
+                    or replacement.rstrip("\n").count("\n") != source.rstrip("\n").count("\n"))):
                 return "譯文與原選文行數不同，已改為預覽。"
             return ""
         if not proof or proof.text != step.input_text:
             return "原選文已改變，已改為預覽。"
+        if self.action != ENGLISH_TRANSLATION:
+            return "此欄位尚未驗證此功能的直接貼上，已改為預覽。"
         if step.input_text not in _TRANSLATIONS:
             return "原文不在已核對的簡短問候語清單，已改為預覽。"
         expected = _TRANSLATIONS[step.input_text]

@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from typing import cast
 
+from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION
 from ClipAI.core.models import DEFAULT_POPUP_OPACITY, POPUP_OPACITY_PRESETS, EntryPanelDensity, InlineInputMode, SpeechSpeed, UserPreferences, VoiceLanguagePreference
 
 _SPEECH_SPEEDS: frozenset[str] = frozenset({"slow", "normal", "fast", "super_fast"})
@@ -76,11 +77,17 @@ class JsonUserPreferencesStore:
         opacity = payload.get("popup_opacity")
         if type(opacity) is not int or opacity not in POPUP_OPACITY_PRESETS:
             opacity = DEFAULT_POPUP_OPACITY
+        raw_direct = payload.get("direct_replacement_actions")
+        direct = frozenset(
+            ref for ref in DIRECT_REPLACEMENT_ACTIONS - {ENGLISH_TRANSLATION}
+            if isinstance(raw_direct, list) and f"{ref.action_id}/{ref.press_type}" in raw_direct
+        ) if schema_version == 10 else frozenset()
         return UserPreferences(
             enabled, frozenset(seen), speed, voice_enabled, cast(VoiceLanguagePreference, language),
             cast(EntryPanelDensity, density), cast(InlineInputMode, mode), hint_count,
             cast(SpeechSpeed | None, learning), popup_opacity=opacity,
             english_direct_paste=schema_version == 10 and payload.get("english_direct_paste") is True,
+            direct_replacement_actions=direct,
         )
 
     def save(self, preferences: UserPreferences) -> None:
@@ -98,6 +105,10 @@ class JsonUserPreferencesStore:
         }
         if preferences.english_direct_paste:
             payload["english_direct_paste"] = True
+        if preferences.direct_replacement_actions:
+            payload["direct_replacement_actions"] = sorted(
+                f"{ref.action_id}/{ref.press_type}" for ref in preferences.direct_replacement_actions
+            )
         if preferences.learning_speed is not None:
             payload["learning_speed"] = preferences.learning_speed
         if preferences.speech_speed is not None:

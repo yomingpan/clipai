@@ -12,6 +12,7 @@ from ClipAI.core.models import SelectionSource, ShortcutPressId
 from ClipAI.core.state import CancellationToken
 from ClipAI.core.models import InlineOrigin, WorkflowOrigin
 from ClipAI.services.english_direct_paste import english_shortcut
+from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import cast
@@ -28,7 +29,7 @@ from ClipAI.app.runtime_provider_configuration import ProviderConfigurationRunti
 from ClipAI.app.runtime_personal_styles import PersonalStyleRuntimeCommand, PersonalStyleRuntimeModule
 from ClipAI.app.runtime_shortcut_guide import ShortcutGuideRuntimeCommand, ShortcutGuideRuntimeModule
 from ClipAI.app.runtime_action_feedback import ActionFeedbackRuntimeCommand, ActionFeedbackRuntimeModule
-from ClipAI.core.commands import EnglishDirectPasteCompleted, SetEnglishDirectPaste, PopupOpacityPreferencesCompleted, SetPopupOpacity
+from ClipAI.core.commands import EnglishDirectPasteCompleted, SetActionDirectPaste, SetEnglishDirectPaste, PopupOpacityPreferencesCompleted, SetPopupOpacity
 from ClipAI.core.commands import CloseShortcutOutputSettings, OpenShortcutOutputSettings
 from ClipAI.app.runtime_user_preferences import UserPreferencesRuntimeCommand, UserPreferencesRuntimeModule
 from ClipAI.app.runtime_action_language import ActionLanguageRuntimeCommand, ActionLanguageRuntimeModule
@@ -51,7 +52,7 @@ _WORKFLOW_COMMANDS = (StartAction, ExpireInputRecovery, UseWorkflowClipboard, Op
 _OUTPUT_COMMANDS = (CopyResult, PasteResult, ArchiveResult, ToggleSpeech, SetPopupSpeechSpeed, SetAutomaticSpeechPaused, SpeakAcceptedResult, SpeakSelectionOrClipboard, ExportDiagnostics)
 _PROVIDER_COMMANDS = (SelectProviderModel, SelectProvider, ReloadConfiguration, OpenProviderSettings, CloseProviderSettings, ValidateAndSaveProviderSettings, RefreshProviderModels, ProviderConfigurationResult)
 _ACTION_FEEDBACK_COMMANDS = (SubmitActionFeedback, ActionFeedbackCompleted)
-_USER_PREFERENCES_COMMANDS = (SetFirstUseHintsEnabled, ResetFirstUseHints, GuidancePreferencesCompleted, SetSpeechSpeed, SpeechSpeedPreferencesCompleted, SetEntryPanelDensity, EntryPanelDensityPreferencesCompleted, SetInlineInputMode, InlineInputModePreferencesCompleted, SetPopupOpacity, PopupOpacityPreferencesCompleted, SetEnglishDirectPaste, EnglishDirectPasteCompleted)
+_USER_PREFERENCES_COMMANDS = (SetFirstUseHintsEnabled, ResetFirstUseHints, GuidancePreferencesCompleted, SetSpeechSpeed, SpeechSpeedPreferencesCompleted, SetEntryPanelDensity, EntryPanelDensityPreferencesCompleted, SetInlineInputMode, InlineInputModePreferencesCompleted, SetPopupOpacity, PopupOpacityPreferencesCompleted, SetActionDirectPaste, SetEnglishDirectPaste, EnglishDirectPasteCompleted)
 _ACTION_LANGUAGE_COMMANDS = (SelectActionLanguagePack, ActionLanguagePackSelectionCompleted)
 _SHORTCUT_GUIDE_COMMANDS = (OpenShortcutGuide, CloseShortcutGuide, SelectShortcutGuideItem)
 _PERSONAL_STYLE_COMMANDS = (OpenPersonalStyles, ClosePersonalStyles, ImportPersonalStyle, SelectPersonalStyle, PersonalStyleOperationCompleted)
@@ -317,8 +318,15 @@ class AppRuntime:
             if isinstance(command, ShortcutPressInvoked):
                 resolved = self._workflow_module.resolve_shortcut(command)
                 if resolved is not None:
-                    if (english_shortcut(command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey)
-                            and isinstance(resolved, StartAction) and self._user_preferences_module.english_direct_paste):
+                    action = EntryActionRef(resolved.action_id, resolved.press_type) if isinstance(resolved, StartAction) else None
+                    if (
+                        isinstance(resolved, StartAction) and action in DIRECT_REPLACEMENT_ACTIONS
+                        and resolved.result_route in (None, "popup")
+                        and self._user_preferences_module.direct_paste_for(action)
+                        and (action != ENGLISH_TRANSLATION or english_shortcut(
+                            command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey,
+                        ))
+                    ):
                         resolved = replace(resolved, english_direct_paste=True)
                         if command.editor_source is not None and self._settle_editor_focus is not None:
                             self._wait_for_editor(command.press_id, command.editor_source, resolved)

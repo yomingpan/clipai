@@ -40,7 +40,7 @@ def test_recent_tile_tooltip_keeps_complete_copy_in_specified_order():
 
 
 @pytest.mark.integration
-def test_panel_dialog_builds_and_closes_cleanly() -> None:
+def test_panel_dialog_builds_and_closes_cleanly(monkeypatch) -> None:
     """A native Panel surface must not leave a partial Toplevel on startup."""
 
     class NativeSurface:
@@ -173,17 +173,21 @@ def test_panel_dialog_builds_and_closes_cleanly() -> None:
         )
         assert int(tk.Misc.cget(more, "takefocus")) == 1
         before = len(commands)
+        menus = []
+        monkeypatch.setattr(tk.Menu, "tk_popup", lambda menu, *_coords: menus.append(menu))
         more.focus_set()
         more.event_generate("<Return>")
         master.update()
         assert len(commands) == before
-        paste_option = dialog._window.focus_get()
-        assert paste_option.cget("text") == "這次貼回選文"
-        paste_option.event_generate("<Return>")
-        master.update()
-        assert commands[-1] == EntryPanelActionSelected(
-            "panel-1", EntryActionRef("translate_to_english", "short"), paste_selection_once=True,
-        )
+        assert len(menus) == 1
+        assert menus[0].entrycget(0, "label") == "✓ 短按 預覽"
+        assert menus[0].entrycget(1, "label") == "短按 直接貼上"
+        menus[0].invoke(1)
+        from ClipAI.core.commands import SetActionDirectPaste
+
+        assert isinstance(commands[-1], SetActionDirectPaste)
+        assert commands[-1].action == EntryActionRef("translate_to_english", "short")
+        assert commands[-1].enabled
 
         recent_translation = panel.open("panel-1", recent=(EntryActionRef("translate_to_english", "short"),))
         dialog.apply(recent_translation)

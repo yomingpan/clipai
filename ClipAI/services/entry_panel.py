@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-
 from dataclasses import dataclass, replace
 
-from ClipAI.core.models import EntryInputPreparationPhase
+from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION, EntryInputPreparationPhase
 from ClipAI.core.models import EntryActionRef, EntryInputSourcePreview, EntryPanelDecision, EntryPanelDensity, EntryPanelOption, EntryPanelSnapshot
 from ClipAI.services.action_catalog import ActionCatalog
 
@@ -148,10 +147,12 @@ class EntryPanelCoordinator:
         *,
         density: EntryPanelDensity = "detailed",
         english_direct_paste: Callable[[], bool] = lambda: False,
+        direct_paste_preference: Callable[[EntryActionRef], bool] = lambda _action: False,
     ) -> None:
         self._catalog = catalog
         self._density = density
         self._english_direct_paste = english_direct_paste
+        self._direct_paste_preference = direct_paste_preference
         self._snapshot: EntryPanelSnapshot | None = None
         self._question_disabled_reason = ""
         self._recent: tuple[EntryActionRef, ...] = ()
@@ -380,13 +381,17 @@ class EntryPanelCoordinator:
             disabled_reason=reason,
             long_action=candidate.long_action,
             long_label=candidate.long_label,
-            opens_preview=candidate.action.action_id == "translate_to_english",
-            can_paste_selection_once=candidate.action == EntryActionRef("translate_to_english", "short"),
+            opens_preview=candidate.action in DIRECT_REPLACEMENT_ACTIONS,
+            can_set_direct_paste=candidate.action in DIRECT_REPLACEMENT_ACTIONS,
             direct_paste_enabled=self.direct_paste_for(candidate.action),
+            long_direct_paste_available=candidate.long_action in DIRECT_REPLACEMENT_ACTIONS,
+            long_direct_paste_enabled=self.direct_paste_for(candidate.long_action),
         )
 
     def direct_paste_for(self, action: EntryActionRef | None) -> bool:
-        return action == EntryActionRef("translate_to_english", "short") and self._english_direct_paste()
+        if action is None or action not in DIRECT_REPLACEMENT_ACTIONS:
+            return False
+        return self._direct_paste_preference(action) or (action == ENGLISH_TRANSLATION and self._english_direct_paste())
 
     def _project_option_lifecycle(
         self,
@@ -403,6 +408,7 @@ class EntryPanelCoordinator:
                 pending=self._pending and not reason,
                 disabled_reason=reason,
                 direct_paste_enabled=self.direct_paste_for(option.action),
+                long_direct_paste_enabled=self.direct_paste_for(option.long_action),
             )
             if option.action is not None or option.command is not None
             else option

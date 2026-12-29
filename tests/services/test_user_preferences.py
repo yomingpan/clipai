@@ -260,3 +260,32 @@ def test_english_direct_paste_persistence_requires_boolean_opt_in(tmp_path):
     update = coordinator.begin_english_direct_paste(True, "fail")
     assert "無法儲存快捷鍵輸出設定" in coordinator.execute(update.work)
     assert not coordinator.english_direct_paste
+
+
+def test_direct_replacement_preferences_are_independent_and_default_to_preview(tmp_path):
+    from ClipAI.core.models import EntryActionRef
+    from ClipAI.platform.user_preferences import JsonUserPreferencesStore
+
+    store = JsonUserPreferencesStore(tmp_path / "preferences.json")
+    coordinator = UserPreferencesCoordinator(store)
+    japanese = EntryActionRef("translate_to_english", "long")
+    shorten = EntryActionRef("shorten_content", "short")
+    learning = EntryActionRef("english_companion", "short")
+    assert not coordinator.direct_paste_for(japanese)
+    assert not coordinator.direct_paste_for(shorten)
+    assert coordinator.begin_action_direct_paste(learning, True, "learning").ignored
+    for action in (japanese, shorten):
+        work = coordinator.begin_action_direct_paste(action, True, action.action_id).work
+        assert work is not None
+        assert not coordinator.direct_paste_for(action)
+        coordinator.complete(work.operation_id, coordinator.execute(work))
+    reloaded = UserPreferencesCoordinator(store)
+    assert reloaded.direct_paste_for(japanese)
+    assert reloaded.direct_paste_for(shorten)
+    assert not reloaded.english_direct_paste
+    work = reloaded.begin_action_direct_paste(japanese, False, "preview").work
+    assert work is not None
+    reloaded.complete(work.operation_id, reloaded.execute(work))
+    final = UserPreferencesCoordinator(store)
+    assert not final.direct_paste_for(japanese)
+    assert final.direct_paste_for(shorten)

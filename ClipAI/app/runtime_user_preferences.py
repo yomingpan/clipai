@@ -15,11 +15,11 @@ from ClipAI.core.commands import (
     SpeechSpeedPreferencesCompleted,
     SetInlineInputMode,
     InlineInputModePreferencesCompleted,
-    SetEnglishDirectPaste, EnglishDirectPasteCompleted,
+    SetActionDirectPaste, SetEnglishDirectPaste, EnglishDirectPasteCompleted,
     SetPopupOpacity,
     PopupOpacityPreferencesCompleted,
 )
-from ClipAI.core.models import EntryPanelDensity, InlineInputMode, ShortcutOutputSettingsState, SpeechSpeed, VoiceLanguagePreference
+from ClipAI.core.models import EntryActionRef, EntryPanelDensity, InlineInputMode, ShortcutOutputSettingsState, SpeechSpeed, VoiceLanguagePreference
 from ClipAI.core.ports import GuidancePreferencesPresenter, InlineInputModePresenter, OperationTracker, PopupOpacityPresenter, SpeechSpeedPresenter, UserNotifier
 from ClipAI.services.user_preferences import SHORTCUT_OUTPUT_SAVE_ERROR, UserPreferencesCoordinator, UserPreferencesUpdate
 
@@ -34,6 +34,7 @@ UserPreferencesRuntimeCommand: TypeAlias = (
     | EntryPanelDensityPreferencesCompleted
     | SetInlineInputMode
     | InlineInputModePreferencesCompleted
+    | SetActionDirectPaste
     | SetEnglishDirectPaste
     | EnglishDirectPasteCompleted
     | SetPopupOpacity
@@ -75,6 +76,9 @@ class UserPreferencesRuntimeModule:
     def english_direct_paste(self) -> bool:
         return self._user_preferences is not None and self._user_preferences.english_direct_paste
 
+    def direct_paste_for(self, action: EntryActionRef) -> bool:
+        return self._user_preferences is not None and self._user_preferences.direct_paste_for(action)
+
     @property
     def shortcut_output_settings(self) -> ShortcutOutputSettingsState:
         if self._user_preferences is None:
@@ -92,6 +96,11 @@ class UserPreferencesRuntimeModule:
             self._begin_preference("entry_panel_density", command.operation_id or uuid.uuid4().hex, density=command.density)
         elif isinstance(command, SetInlineInputMode):
             self._begin_preference("inline_input_mode", command.operation_id or uuid.uuid4().hex, inline_input_mode=command.mode)
+        elif isinstance(command, SetActionDirectPaste) and self._user_preferences is not None:
+            self._schedule_preference(
+                self._user_preferences.begin_action_direct_paste(command.action, command.enabled, command.operation_id),
+                EnglishDirectPasteCompleted, "action-direct-paste", SHORTCUT_OUTPUT_SAVE_ERROR,
+            )
         elif isinstance(command, SetEnglishDirectPaste) and self._user_preferences is not None:
             update = self._user_preferences.begin_english_direct_paste(command.enabled, command.operation_id)
             if update.ignored and self._present_shortcut_output_settings is not None:

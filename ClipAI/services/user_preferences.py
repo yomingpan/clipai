@@ -6,7 +6,7 @@ import threading
 from typing import Literal
 
 from ClipAI.core.models import POPUP_OPACITY_PRESETS, EntryPanelDensity, GuidancePreferences, InlineInputMode, InlineInputModeState, PopupOpacityState, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
-from ClipAI.core.models import ShortcutOutputSettingsState
+from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef, ShortcutOutputSettingsState
 from ClipAI.core.ports import UserPreferencesStore
 
 
@@ -21,7 +21,7 @@ SPEECH_SPEED_RATES: dict[SpeechSpeed, str] = {
     "super_fast": "+50%",
 }
 _SPEECH_SPEED_BY_RATE = {rate: speed for speed, rate in SPEECH_SPEED_RATES.items()}
-PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode", "set_popup_opacity", "english_direct_paste"]
+PreferenceOperationKind = Literal["entry_numeric_hint", "set_guidance_enabled", "reset_guidance", "set_speech_speed", "set_voice_enabled", "set_voice_language", "set_entry_panel_density", "set_inline_input_mode", "set_popup_opacity", "english_direct_paste", "action_direct_paste"]
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class UserPreferencesWork:
     density: EntryPanelDensity | None = None
     inline_input_mode: InlineInputMode | None = None
     popup_opacity: int | None = None
+    action: EntryActionRef | None = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,20 @@ class UserPreferencesCoordinator:
                 return self._update(ignored=True)
             return self._begin(UserPreferencesWork(operation_id, "english_direct_paste", enabled=enabled))
 
+    def direct_paste_for(self, action: EntryActionRef) -> bool:
+        with self._lock:
+            if action == ENGLISH_TRANSLATION:
+                return self._preferences.english_direct_paste
+            return action in self._preferences.direct_replacement_actions
+
+    def begin_action_direct_paste(self, action: EntryActionRef, enabled: bool, operation_id: str) -> UserPreferencesUpdate:
+        if action == ENGLISH_TRANSLATION:
+            return self.begin_english_direct_paste(enabled, operation_id)
+        with self._lock:
+            if action not in DIRECT_REPLACEMENT_ACTIONS or type(enabled) is not bool or enabled == self.direct_paste_for(action):
+                return self._update(ignored=True)
+            return self._begin(UserPreferencesWork(operation_id, "action_direct_paste", enabled=enabled, action=action))
+
     def begin_set_popup_opacity(self, percent: int, operation_id: str) -> UserPreferencesUpdate:
         with self._lock:
             if type(percent) is not int or percent not in POPUP_OPACITY_PRESETS:
@@ -227,6 +242,10 @@ class UserPreferencesCoordinator:
                     desired = replace(current, inline_input_mode=work.inline_input_mode)
                 elif work.kind == "english_direct_paste" and work.enabled is not None:
                     desired = replace(current, english_direct_paste=work.enabled)
+                elif work.kind == "action_direct_paste" and work.action is not None:
+                    selected = current.direct_replacement_actions
+                    selected = selected | {work.action} if work.enabled else selected - {work.action}
+                    desired = replace(current, direct_replacement_actions=selected)
                 elif work.kind == "set_popup_opacity" and work.popup_opacity is not None:
                     desired = replace(current, popup_opacity=work.popup_opacity)
                 else:
@@ -237,7 +256,7 @@ class UserPreferencesCoordinator:
             logger.exception("Unable to persist user preferences")
             if work.kind == "set_speech_speed":
                 return "Could not save speech speed. The previous speed remains active."
-            if work.kind == "english_direct_paste":
+            if work.kind in {"english_direct_paste", "action_direct_paste"}:
                 return SHORTCUT_OUTPUT_SAVE_ERROR
             if work.kind == "set_popup_opacity":
                 return "Could not save Popup Opacity. The previous setting is still active."

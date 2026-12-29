@@ -256,7 +256,7 @@ class EntryPanelRuntimeModule:
             if isinstance(command, CloseEntryPanel):
                 self.close(command.panel_id)
             elif isinstance(command, EntryPanelActionSelected):
-                self.select_action(command.action, paste_selection_once=command.paste_selection_once)
+                self.select_action(command.action)
             elif isinstance(command, EntryPanelSlotSelected):
                 decision = self._coordinator.select_digit(str(command.slot))
                 self._presenter.present_entry_panel(decision.snapshot)
@@ -346,20 +346,11 @@ class EntryPanelRuntimeModule:
         else:
             self._presenter.present_entry_panel(self._coordinator.show_error(admission.message))
 
-    def select_action(self, action: EntryActionRef, *, paste_selection_once: bool = False) -> None:
+    def select_action(self, action: EntryActionRef) -> None:
         current = self._coordinator.snapshot
         if current is None:
             return
         if current.status == "preparing" or self._prepared_input is None:
-            return
-        if paste_selection_once and (
-            current.page != "scene"
-            or not any(
-                option.action == action and option.can_paste_selection_once
-                and option.enabled and not option.pending
-                for option in current.options
-            )
-        ):
             return
         reason = self._workflows.entry_panel_action_block_reason(action)
         if reason:
@@ -387,7 +378,7 @@ class EntryPanelRuntimeModule:
             else "external_text"
         )
         target = InputTarget(target_kind, document)
-        direct = paste_selection_once or self._coordinator.direct_paste_for(action)
+        direct = self._coordinator.direct_paste_for(action)
         if direct:
             target = replace(
                 target,

@@ -462,7 +462,7 @@ def build_runtime(
             coordinator=EntryPanelCoordinator(
                 bundle.entry_panel,
                 density=user_preferences.entry_panel_density,
-                english_direct_paste=lambda: user_preferences_module.english_direct_paste,
+                direct_paste_preference=user_preferences_module.direct_paste_for,
             ),
             actions=bundle.actions,
             workflows=workflow_module,

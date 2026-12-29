@@ -631,6 +631,7 @@ class WorkflowRuntimeModule:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "目前使用既有 Pop-up，已保留預覽。")
             elif focus_handoff_failed:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "無法將焦點交回原欄位，已改為預覽。")
+            intent = replace(intent, action=EntryActionRef(action.id, command.press_type))
             if target.document is None:
                 captured = intent.captured_native_input()
                 if captured is not None:
