@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from ClipAI.core.hotkeys import GRAVE_KEY_ALIASES, GRAVE_KEY_TOKEN, RIGHT_ALT_TOKEN, canonicalize_hotkey, parse_hotkey_tokens
+from ClipAI.core.commands import ShortcutDirectOrigin
 from ClipAI.core.commands import EntryPanelDigitPressed, InterruptionRequested, OpenUnifiedEntryPanel, ShortcutAttemptRejected, ShortcutInputEvent, ShortcutKeyStateChanged, ShortcutPressEnded, ShortcutPressInvoked, ShortcutPressStarted, ShortcutPressThresholdReached
 from ClipAI.core.models import ModifierHoldId, ShortcutObservationSnapshot, ShortcutPressId, ShortcutPressRef
 from ClipAI.platform.keyboard_state import MODIFIER_KEYS, WINDOWS_OEM_KEY_TOKENS, windows_key_is_pressed
@@ -888,6 +889,7 @@ def register_hotkeys_with_long_press(
     entry_panel_enabled: bool = False,
     inline_escape_owner: Callable[[], bool] = lambda: False,
     popup_escape_owner: Callable[[], bool] = lambda: False,
+    capture_direct_origin: Callable[[str, SelectionSource | None], ShortcutDirectOrigin | None] | None = None,
 ):
     try:
         from pynput import keyboard
@@ -906,7 +908,19 @@ def register_hotkeys_with_long_press(
             return True
         return windows_key_is_pressed(token)
 
+    direct_origins: dict[ShortcutPressId, ShortcutDirectOrigin] = {}
+
     def forward(event: ShortcutInputEvent) -> None:
+        if isinstance(event, ShortcutPressStarted) and capture_direct_origin is not None:
+            origin = capture_direct_origin(event.shortcut_id, event_filter.translation_source)
+            if origin is not None:
+                direct_origins[event.press_id] = origin
+        if isinstance(event, ShortcutPressInvoked):
+            origin = direct_origins.pop(event.press_id, None)
+            if origin is not None:
+                event = replace(event, direct_origin=origin)
+        if isinstance(event, ShortcutPressEnded):
+            direct_origins.pop(event.press_id, None)
         if isinstance(event, ShortcutPressEnded) and event.shortcut_id == "translate_to_english":
             event_filter.translation_source = None
         if (isinstance(event, ShortcutPressInvoked) and event.shortcut_id == "translate_to_english"

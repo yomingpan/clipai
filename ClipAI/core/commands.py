@@ -13,11 +13,18 @@ from ClipAI.core.voice import VoiceCaptureId, VoiceDisableId, VoiceEngineEvent, 
 
 
 @dataclass(frozen=True)
+class ShortcutDirectOrigin:
+    editor: SelectionSource | None
+    clipboard_image_sequence: int | None = None
+
+
+@dataclass(frozen=True)
 class StartAction:
     action_id: str
     press_type: PressType
     result_route: ResultRoute | None = None
     english_direct_paste: bool = False
+    direct_origin: ShortcutDirectOrigin | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,7 @@ class ShortcutPressInvoked:
     shortcut_id: str
     press_type: PressType
     editor_source: SelectionSource | None = None
+    direct_origin: ShortcutDirectOrigin | None = None
 
 
 @dataclass(frozen=True)

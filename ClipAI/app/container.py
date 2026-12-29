@@ -35,6 +35,9 @@ from ClipAI.app.managed_update_composition import ManagedUpdateRuntimeConfigurat
 from ClipAI.app.owned_processes import AppOwnedProcessRegistry
 from ClipAI.app.runtime_workflows import WorkflowRuntimeModule
 from ClipAI.app.speech_execution import SupervisedSpeechResultSink
+from ClipAI.core.commands import ShortcutDirectOrigin
+from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, OCR_INSERTION_ACTIONS
+from ClipAI.platform.selection_uia import capture_windows_source
 from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetAutomaticSpeechPaused, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
 from ClipAI.core.commands import InlineDictationRefineSettled
 from ClipAI.core.commands import SetInlineInputMode, SetPopupOpacity
@@ -308,6 +311,26 @@ def build_runtime(
         ),
     )
 
+    def capture_direct_origin(shortcut_id: str, editor: SelectionSource | None) -> ShortcutDirectOrigin | None:
+        try:
+            action_id = bundle.shortcuts.definition(shortcut_id).action_id
+        except ValueError:
+            return ShortcutDirectOrigin(None)
+        if not any(ref.action_id == action_id for ref in DIRECT_OUTPUT_ACTIONS):
+            return None
+        observed = foreground_monitor.latest_external_target
+        source = editor if editor is not None else capture_windows_source()
+        if (source is None or observed is None or source.window.window_token != observed.window_token
+                or source.window.process_id != observed.process_id):
+            source = None
+        else:
+            source = SelectionSource(observed.external_ref, source.focus_token)
+        sequence = (
+            input_resolver.clipboard_image_sequence()
+            if any(ref.action_id == action_id for ref in OCR_INSERTION_ACTIONS) else None
+        )
+        return ShortcutDirectOrigin(source, sequence)
+
     def register(
         shortcut_map: dict[str, dict[str, str]],
         callback: Callable[[ShortcutInputEvent], None],
@@ -320,6 +343,7 @@ def build_runtime(
             entry_panel_enabled=bundle.app.entry_panel_enabled,
             inline_escape_owner=lambda: voice_controller.active_inline_interaction_id() is not None,
             popup_escape_owner=lambda: workflow_module.unpinned_foreground_popup_id() is not None,
+            capture_direct_origin=capture_direct_origin,
         )
 
     user_control = UserControlCoordinator()

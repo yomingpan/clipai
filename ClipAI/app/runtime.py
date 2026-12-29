@@ -327,10 +327,17 @@ class AppRuntime:
                             command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey,
                         ))
                     ):
-                        resolved = replace(resolved, english_direct_paste=True)
-                        if command.editor_source is not None and self._settle_editor_focus is not None:
+                        origin = command.direct_origin
+                        resolved = replace(resolved, english_direct_paste=True, direct_origin=origin)
+                        editor = origin.editor if origin is not None else command.editor_source
+                        if origin is not None and editor is None:
                             self._workflow_module.retire_hidden_direct_output()
-                            self._wait_for_editor(command.press_id, command.editor_source, resolved)
+                            if self._operation_tracker is not None:
+                                self._operation_tracker.report_error("無法確認快捷鍵觸發時的原欄位。")
+                            return
+                        if editor is not None and self._settle_editor_focus is not None:
+                            self._workflow_module.retire_hidden_direct_output()
+                            self._wait_for_editor(command.press_id, editor, resolved)
                             return
                     self._route(resolved)
             elif isinstance(command, ShortcutAttemptRejected):

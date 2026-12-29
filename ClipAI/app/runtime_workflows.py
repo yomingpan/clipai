@@ -11,6 +11,8 @@ from ClipAI.services.english_direct_paste import EnglishPasteIntent, bind_englis
 from ClipAI.app.provider_execution import ProviderExecutionModule
 from ClipAI.services.voice_capture_admission import VoiceCaptureAdmissionPolicy
 from ClipAI.app.task_supervisor import TaskSupervisor
+from ClipAI.core.commands import ShortcutDirectOrigin
+from ClipAI.core.models import SelectionCaptureRequest
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ActivateWorkflow, AppCommand, CancelSession, CloseSession, ContextualSourceCaptured, ContextualSourceCaptureFailed, FollowUp, NavigateWorkflowBack, OpenContextualQuestion, PasteOperationCompleted, RefineVoiceDraftInPlace, RegenerateResult, ShortcutPressInvoked, StartAction, SubmitContextualQuestion, TogglePin, WorkflowAttentionCompleted, WorkflowStepAccepted
 from ClipAI.core.errors import InputError, PersonalStyleUnavailableError
 from ClipAI.core.models import OCR_INSERTION_ACTIONS, ActionAdmissionOrigin, ActionInvocation, ActionStartAdmission, ControlSurfaceRef, EntryActionRef, InputDocument, InputTarget, InterruptibleOperationRef, PasteTarget, PersonalStyleProfile, PressType, ResultRoute, WorkflowAttention
@@ -397,6 +399,7 @@ class WorkflowRuntimeModule:
                 command.press_type,
                 result_route=command.result_route,
                 direct=command.english_direct_paste,
+                direct_origin=command.direct_origin,
             )
         elif isinstance(command, ExpireInputRecovery):
             controller = self.controller_for(command.workflow_id)
@@ -483,6 +486,7 @@ class WorkflowRuntimeModule:
         *,
         result_route: ResultRoute | None = None,
         direct: bool = False,
+        direct_origin: ShortcutDirectOrigin | None = None,
         input_target: InputTarget | None = None,
         admission_origin: ActionAdmissionOrigin = "shortcut",
         before_first_projection: Callable[[str], bool | None] | None = None,
@@ -527,7 +531,12 @@ class WorkflowRuntimeModule:
         action_ref = EntryActionRef(action.id, command.press_type)
         insert_ocr = direct and action_ref in OCR_INSERTION_ACTIONS
         if target.document is None and self._input_resolver is not None:
-            if insert_ocr:
+            if direct and direct_origin is not None:
+                target = replace(
+                    target, clipboard_image_sequence=direct_origin.clipboard_image_sequence if insert_ocr else None,
+                    selection_request=SelectionCaptureRequest(uuid.uuid4().hex, direct_origin.editor),
+                )
+            elif insert_ocr:
                 sequence = self._input_resolver.clipboard_image_sequence()
                 target = replace(
                     target, clipboard_image_sequence=sequence,

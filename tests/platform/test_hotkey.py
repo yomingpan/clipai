@@ -505,7 +505,7 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
     source = SelectionSource(ExternalWindowRef("hwnd:10", 1, 0), "hwnd:11")
     monkeypatch.setattr("ClipAI.platform.hotkey.capture_windows_source", lambda: source)
     import ClipAI.platform.hotkey as module
-    from ClipAI.core.commands import ShortcutPressEnded
+    from ClipAI.core.commands import ShortcutDirectOrigin, ShortcutPressEnded
 
     class Suppressed(Exception):
         pass
@@ -551,7 +551,16 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
         *args, **kwargs, timer_factory=FakeTimer,
     ))
     hotkeys = {"translate_to_english": {"hotkey": "ctrl+alt+2"}}
-    handle = register_hotkeys_with_long_press(hotkeys, events.append, modifier_mode="ctrl_alt")
+    frozen = ShortcutDirectOrigin(source)
+    captures = []
+
+    def capture_origin(shortcut_id, editor):
+        captures.append((shortcut_id, editor))
+        return frozen
+
+    handle = register_hotkeys_with_long_press(
+        hotkeys, events.append, modifier_mode="ctrl_alt", capture_direct_origin=capture_origin,
+    )
     listener = listeners[0]
 
     def native(message, vk, flags=0):
@@ -585,9 +594,10 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
         assert menu_masks == ["mask"]
         starts = [event for event in events if isinstance(event, ShortcutPressStarted)]
         assert len(starts) == 1
+        assert captures == [("translate_to_english", source)]
         assert [event for event in events if isinstance(event, ShortcutPressInvoked)] == [
             ShortcutPressInvoked(starts[0].press_id, "translate_to_english", "long" if long_press else "short",
-                                 editor_source=source)
+                                 editor_source=source, direct_origin=frozen)
         ]
         assert [event for event in events if isinstance(event, ShortcutPressEnded)] == [
             ShortcutPressEnded(starts[0].press_id, "translate_to_english", "released")
