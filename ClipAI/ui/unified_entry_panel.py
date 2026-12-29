@@ -140,6 +140,7 @@ class UnifiedEntryPanelDialog:
         self._intent = EntryPanelIntentAdapter(command_sink)
         self._snapshot: EntryPanelSnapshot | None = None
         self._option_buttons: list[tk.Misc] = []
+        self._option_fonts: dict[tuple[int, str], ctk.CTkFont] = {}
         self._option_updaters: list[Callable[[EntryPanelOption], None]] = []
         self._keyboard_navigation_active = False
         self._hold_controllers: dict[int, dict[str, Callable]] = {}
@@ -322,7 +323,8 @@ class UnifiedEntryPanelDialog:
                 if isinstance(canvas, tk.Canvas):
                     canvas.yview_moveto(0)
         else:
-            self._update_option_cards(snapshot.options)
+            if previous is None or previous.options != snapshot.options:
+                self._update_option_cards(snapshot.options)
             self._render_message(snapshot)
         if clipboard_had_focus and not self._clipboard_visible():
             self._first_focus_target().focus_set()
@@ -571,6 +573,14 @@ class UnifiedEntryPanelDialog:
         )
         return recent, tuple(option for option in options if option not in recent)
 
+    def _option_font(self, size: int, weight: str = "normal") -> ctk.CTkFont:
+        key = (size, weight)
+        font = self._option_fonts.get(key)
+        if font is None:
+            font = ctk.CTkFont(family=TC_FONT_FAMILY, size=size, weight=weight)
+            self._option_fonts[key] = font
+        return font
+
     def _create_option_card(
         self,
         parent,
@@ -688,14 +698,10 @@ class UnifiedEntryPanelDialog:
             text=title,
             anchor="w",
             text_color=CONTENT_COLOR,
-            font=ctk.CTkFont(
-                family=TC_FONT_FAMILY,
-                size=POPUP_FONT_SIZES["interface"],
-                weight="bold",
-            ),
+            font=self._option_font(11 if recent else POPUP_FONT_SIZES["interface"], "bold"),
         )
         if recent:
-            title_label.configure(height=34, anchor="nw", font=ctk.CTkFont(family=TC_FONT_FAMILY, size=11, weight="bold"), justify="left")
+            title_label.configure(height=34, anchor="nw", justify="left")
             title_label.place(x=12, y=29)
         else:
             title_label.grid(row=0, column=0, padx=12, pady=7, sticky="ew")
@@ -707,10 +713,7 @@ class UnifiedEntryPanelDialog:
             justify="left",
             wraplength=360,
             text_color=MODEL_COLOR,
-            font=ctk.CTkFont(
-                family=TC_FONT_FAMILY,
-                size=POPUP_FONT_SIZES["auxiliary"],
-            ),
+            font=self._option_font(POPUP_FONT_SIZES["auxiliary"]),
         )
         interactive_widgets.append(detail_label)
         long_hint_label = ctk.CTkLabel(
@@ -718,10 +721,7 @@ class UnifiedEntryPanelDialog:
             text="",
             anchor="w",
             text_color=MODEL_COLOR,
-            font=ctk.CTkFont(
-                family=TC_FONT_FAMILY,
-                size=POPUP_FONT_SIZES["auxiliary"],
-            ),
+            font=self._option_font(POPUP_FONT_SIZES["auxiliary"]),
         )
         interactive_widgets.append(long_hint_label)
         if option.opens_preview:
@@ -779,7 +779,7 @@ class UnifiedEntryPanelDialog:
                 height=18,
                 fg_color="transparent",
                 text_color=ACTION_COLOR,
-                font=ctk.CTkFont(family=TC_FONT_FAMILY, size=12),
+                font=self._option_font(12),
             )
             badge.place(x=12, y=7)
             interactive_widgets.append(badge)

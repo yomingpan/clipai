@@ -587,6 +587,7 @@ def test_option_card_callback_reads_latest_option_after_in_place_update(monkeypa
     monkeypatch.setattr("ClipAI.ui.unified_entry_panel.ctk.CTkFont", lambda **_kwargs: object())
     dialog = UnifiedEntryPanelDialog.__new__(UnifiedEntryPanelDialog)
     dialog._intent = type("Intent", (), {"select": lambda _self, option: selected.append(option)})()
+    dialog._option_fonts = {}
     dialog._option_buttons = []
     dialog._option_updaters = []
     action = EntryActionRef("shorten_content", "short")
@@ -641,6 +642,7 @@ def test_option_card_release_selects_short_or_long_and_ignores_orphan_release(mo
         (),
         {"select": lambda _self, option, *, press="short": selected.append((option, press))},
     )()
+    dialog._option_fonts = {}
     dialog._option_buttons = []
     dialog._option_updaters = []
     dialog._hold_controllers = {}
