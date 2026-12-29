@@ -134,8 +134,16 @@ RichEdit20W, RichEdit50W and RichEditD2DPT can participate when the control
 is visible, enabled, writable and neither password-protected nor restricted
 to numbers or a forced case. The beta reads at most 4096 UTF-16 units and
 supports multiline documents and selections. Native edits require a complete,
-unchanged plain-text response with the same line count as the selection.
+unchanged plain-text response with the same internal line count as the selection.
+For native edits only, restore any omitted trailing selection line breaks in the
+paste payload. Extra breaks require preview. Keep the canonical translation intact.
 Use the native last line offset and length to verify whether CRLF counts as one or two UTF-16 units.
+If that total is inconsistent, accept the native last line start plus the document's
+UTF-16 tail length only for uniform CRLF with one display line per paragraph.
+Ambiguous offsets still require preview.
+RichEdit may select one implicit paragraph mark beyond the measured document end.
+Exclude it from the translated text and logical end, retain its presence in the
+selection proof, and compare the original native bounds again before dispatch.
 The Word vocabulary does not apply to native text controls.
 It binds the window, process, focused child, control class, title, selection
 and document digest. The Paste Operation owner sends one undoable native

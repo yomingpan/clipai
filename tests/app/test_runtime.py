@@ -3804,6 +3804,7 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
 
 @pytest.mark.parametrize("case", [
     "direct", "notepad", "other_editor", "native_unconfirmed", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "paragraph", "internal_break",
     "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
 ])
 def test_english_direct_shortcut_pipeline(monkeypatch, case):
@@ -3827,15 +3828,19 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         config_bundle=bundle, guidance_preferences=prefs, notifier=notifier,
     )
     app = {"other_window": "Other", "notepad": "Notepad", "native_unconfirmed": "Notepad", "other_editor": "AnotherEditor"}.get(case, "WINWORD")
+    if case in {"paragraph", "internal_break"}:
+        app = "Notepad"
     target = PasteTarget("hwnd:20", 20, app, "", 2)
     runtime.enqueue(ExternalForegroundChanged(target))
     source = SelectionSource(target.external_ref, "hwnd:21")
     phrase = "我同意。" if case == "risk" else "早安。"
     if case == "notepad":
         phrase = "今天早上很高興見到你。"
+    if case in {"paragraph", "internal_break"}:
+        phrase = "早安。\r" if case == "paragraph" else "早\r安。"
     proof = DirectSelection(
         source, "test", "doc", 3, 3 + len(phrase), phrase, app.casefold(),
-        document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor"} else b"",
+        document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor", "paragraph", "internal_break"} else b"",
         method="word_range" if app == "WINWORD" else "native_edit",
     )
     capture = Mock(return_value=(
@@ -3918,7 +3923,7 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         module._read_direct_selection.assert_not_called()
         assert paste.active is None
         return
-    if case in {"unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered"}:
+    if case in {"unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered", "internal_break"}:
         assert paste.active is None and "預覽" in view.attentions[-1].message
         assert view.snapshots[-1].source_preview == view.attentions[-1].message
         assert view.snapshots[-1].content.startswith("Good morning.")
@@ -3941,5 +3946,6 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     elif case == "cancel":
         assert not outputs.pasted
     else:
-        assert outputs.pasted == ["Nice to see you this morning." if case == "notepad" else "Good morning."] and not view.snapshots
+        expected = {"notepad": "Nice to see you this morning.", "paragraph": "Good morning.\n"}
+        assert outputs.pasted == [expected.get(case, "Good morning.")] and not view.snapshots
         assert "請核對" in notifier.messages[-1][1]

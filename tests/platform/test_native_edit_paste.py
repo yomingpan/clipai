@@ -123,3 +123,79 @@ def test_native_multiline_selection_uses_utf16_offsets(monkeypatch, kind, break_
     monkeypatch.setattr(native, "_editor", lambda _: (2, "test", kind))
     monkeypatch.setattr(native, "process_executable_name", lambda *a, **kw: "Notepad")
     assert native.NativeEditPaste().capture(source).text == "first line" + break_text + "second line"
+
+
+@pytest.mark.parametrize("width, extra_lines, shift", [(1, 0, 0), (2, 0, 0), (1, 1, 0), (1, 0, 4)])
+def test_formatted_whole_sentence_with_inconsistent_last_line_length(monkeypatch, width, extra_lines, shift):
+    from ClipAI.core.errors import PasteFailure
+
+    source = SelectionSource(ExternalWindowRef("hwnd:1", 20, 2), "hwnd:2")
+    sentence = "既有 Beta 修改已保留。這次變更留在本機工作樹，未提交或推送。"
+    prefix = "😀\r\n" * 19
+    raw = (prefix + sentence).encode("utf-16-le")
+    start = (2 + width) * 19
+    end = start + len(sentence)
+
+    def message(hwnd, code, param=0, data=0):
+        if code == native._WM_GETTEXT:
+            ctypes.memmove(data, raw, len(raw))
+            return len(raw) // 2
+        return {
+            native._WM_GETTEXTLENGTH: len(raw) // 2,
+            native._EM_GETSEL: start | (end << 16),
+            native._EM_GETLINECOUNT: 20 + extra_lines,
+            native._EM_LINEINDEX: start + shift,
+            native._EM_LINELENGTH: len(sentence) + 1,
+        }[code]
+
+    monkeypatch.setattr(native, "_message", message)
+    monkeypatch.setattr(native, "_editor", lambda _: (2, "test", "richeditd2dpt"))
+    monkeypatch.setattr(native, "process_executable_name", lambda *a, **kw: "Notepad")
+    if extra_lines or shift:
+        with pytest.raises(PasteFailure, match="無法核對換行位置"):
+            native.NativeEditPaste().capture(source)
+    else:
+        assert native.NativeEditPaste().capture(source).text == sentence
+
+
+@pytest.mark.parametrize("kind, extra", [("richeditd2dpt", 1), ("richeditd2dpt", 2), ("edit", 1)])
+def test_final_sentence_with_native_terminal_mark(monkeypatch, kind, extra):
+    from ClipAI.core.errors import PasteFailure
+    from ClipAI.core.state import CancellationToken
+
+    source = SelectionSource(ExternalWindowRef("hwnd:1", 20, 2), "hwnd:2")
+    sentence = "既有 Beta 修改已保留。這次變更留在本機工作樹，未提交或推送。"
+    raw = ("x" * 1196 + "\r\n" * 19 + sentence).encode("utf-16-le")
+    bounds = 1215 | ((1248 + extra) << 16)
+    writes = []
+
+    def message(hwnd, code, param=0, data=0):
+        if code == native._WM_GETTEXT:
+            ctypes.memmove(data, raw, len(raw))
+            return len(raw) // 2
+        if code == native._EM_REPLACESEL:
+            writes.append(param)
+            return 1
+        return {
+            native._WM_GETTEXTLENGTH: 1267, native._EM_GETSEL: bounds,
+            native._EM_GETLINECOUNT: 30, native._EM_LINEINDEX: 1215,
+            native._EM_LINELENGTH: 33,
+        }[code]
+
+    monkeypatch.setattr(native, "_message", message)
+    monkeypatch.setattr(native, "_editor", lambda _: (2, "test", kind))
+    monkeypatch.setattr(native, "process_executable_name", lambda *a, **kw: "Notepad")
+    monkeypatch.setattr(native, "capture_windows_source", lambda _: source)
+    monkeypatch.setattr(native, "windows_modifier_is_pressed", lambda _: False)
+    adapter = native.NativeEditPaste()
+    if kind == "edit" or extra != 1:
+        with pytest.raises(PasteFailure):
+            adapter.capture(source)
+        return
+    proof = adapter.capture(source)
+    assert (proof.text, proof.end, proof.includes_terminal_mark) == (sentence, 1248, True)
+    adapter.dispatch(proof, "Translation", CancellationToken())
+    bounds = 1215 | (1248 << 16)
+    with pytest.raises(PasteFailure):
+        adapter.dispatch(proof, "Translation", CancellationToken())
+    assert writes == [1]

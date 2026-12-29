@@ -72,7 +72,7 @@ class NativeEditPaste:
         length = _message(edit, _WM_GETTEXTLENGTH)
         if length > _MAX_UNITS:
             raise PasteFailure("target_changed", "文件超過 4096 個 UTF-16 單位。")
-        if not 0 <= start < end <= length:
+        if not 0 <= start < end <= length + 1:
             raise PasteFailure("target_changed", "無法確認原選取範圍。")
         # Use bounded document bytes solely for integrity. InputResolver owns provider input.
         buf = ctypes.create_unicode_buffer(_MAX_UNITS + 1)
@@ -96,18 +96,37 @@ class NativeEditPaste:
             if last > length:
                 raise PasteFailure("target_changed", "無法核對末行位置。")
             units = last + _message(edit, _EM_LINELENGTH, last)
-            if units == length - document.count("\r\n"):
+            breaks = document.count("\r\n")
+            if units not in (length, length - breaks):
+                # A formatted RichEdit can report a different final line length.
+                # With one display line per paragraph, its start is independent
+                # of that length. Reject soft wraps and mixed line endings.
+                tail = document.rsplit("\r\n", 1)[1]
+                if (lines != breaks + 1 or document.count("\r") != breaks
+                        or document.count("\n") != breaks):
+                    raise PasteFailure("target_changed", "無法核對換行位置。")
+                units = last + len(tail.encode("utf-16-le")) // 2
+            if units == length - breaks:
                 offsets = document.replace("\r\n", "\r").encode("utf-16-le")
             elif units != length:
                 raise PasteFailure("target_changed", "無法核對換行位置。")
             if _message(edit, _EM_GETSEL) != bounds:
                 raise PasteFailure("target_changed", "選取範圍已變更。")
-        if end * 2 > len(offsets):
+        # RichEdit may include its implicit final paragraph mark in EM_GETSEL.
+        # Keep the native range for dispatch, but never translate that mark.
+        document_end = len(offsets) // 2
+        includes_terminal_mark = (
+            editor_class.startswith("richedit") and start < document_end
+            and end == document_end + 1
+        )
+        if end > document_end and not includes_terminal_mark:
             raise PasteFailure("target_changed", "無法核對換行位置。")
-        selected = offsets[start * 2:end * 2].decode("utf-16-le")
+        text_end = min(end, document_end)
+        selected = offsets[start * 2:text_end * 2].decode("utf-16-le")
         return DirectSelection(
-            source, editor_class, title, start, end, selected, application,
+            source, editor_class, title, start, text_end, selected, application,
             sha256(raw).digest(), method="native_edit",
+            includes_terminal_mark=includes_terminal_mark,
         )
 
     def dispatch(self, expected: DirectSelection, text: str, cancellation: CancellationToken) -> PasteDispatchReceipt:
@@ -126,8 +145,9 @@ class NativeEditPaste:
         if any(windows_modifier_is_pressed(key) is not False for key in ("ctrl", "alt", "shift")):
             raise PasteFailure("modifiers_held", "快捷鍵尚未放開。")
         edit, title, editor_class = _editor(expected.source)
+        native_end = expected.end + int(expected.includes_terminal_mark)
         if (title != expected.document or editor_class != expected.build
-                or _message(edit, _EM_GETSEL) != (expected.start | (expected.end << 16))
+                or _message(edit, _EM_GETSEL) != (expected.start | (native_end << 16))
                 or capture_windows_source(expected.source.window) != expected.source):
             raise PasteFailure("target_changed", "原視窗或選取範圍已變更。")
         if cancellation.is_cancelled:

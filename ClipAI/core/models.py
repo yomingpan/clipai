@@ -1049,6 +1049,7 @@ class DirectSelection:
     application: str
     document_fingerprint: bytes = field(default=b"", repr=False)
     method: Literal["word_range", "native_edit"] = "word_range"
+    includes_terminal_mark: bool = False
 
 
 @dataclass(frozen=True)

@@ -33,6 +33,16 @@ class EnglishPasteIntent:
         text = proof.text.replace("\r\n", "\n").replace("\r", "\n")
         return InputDocument(text, "selection")
 
+    def replacement_text(self, step: WorkflowStep) -> str:
+        proof = self.target.direct_selection if self.target else None
+        if not proof or proof.method != "native_edit":
+            return step.result_text
+        source = proof.text.replace("\r\n", "\n").replace("\r", "\n")
+        result = step.result_text.replace("\r\n", "\n").replace("\r", "\n")
+        trailing = len(source) - len(source.rstrip("\n"))
+        provided = len(result) - len(result.rstrip("\n"))
+        return result + "\n" * max(0, trailing - provided)
+
     def preview_reason(self, step: WorkflowStep, current: PasteTarget | None) -> str:
         if (step.step_id != self.step_id or step.parent_step_id or step.press_type != "short"
                 or step.action_id != "translate_to_english"):
@@ -50,7 +60,9 @@ class EnglishPasteIntent:
                 return "原選文已改變，已改為預覽。"
             if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
                 return "無法核對完整純文字譯文，已改為預覽。"
-            if step.result_text.count("\n") != source.count("\n"):
+            replacement = self.replacement_text(step)
+            if (replacement.count("\n") != source.count("\n")
+                    or replacement.rstrip("\n").count("\n") != source.rstrip("\n").count("\n")):
                 return "譯文與原選文行數不同，已改為預覽。"
             return ""
         if not proof or proof.text != step.input_text:
