@@ -115,7 +115,9 @@ selection reader and explicit clipboard recovery still apply. Require the same o
 pane, build, document, range endpoints and text. In Word require main story and reject
 restricted documents, revisions, fields, tables, form controls and links.
 Only a complete accepted step with matching identity may consume the intent
-once. For eligible operations tray notifications report progress. Otherwise
+once. For eligible operations the existing tray icon reflects provider activity.
+Direct paste starts and normal dispatches do not raise system notifications.
+When the operation is ineligible,
 retain the canonical result and show the specific reason in the popup header
 and the existing workflow attention surface. Cancellation or unusable output
 must not initiate paste.
@@ -125,8 +127,7 @@ ClipboardTransactionCoordinator for clipboard-based paste. For Word,
 compare the clipboard sequence inside the native write lock and check ownership
 again before range-bound Word PasteSpecial (plain text). No global Ctrl+V,
 manual clipboard fallback, retry, automatic undo or submission is permitted.
-After dispatch report **已發出貼上指令，請核對原欄位。** even if the call returned
-normally. Do not count receipt as successful delivery.
+Keep dispatch unconfirmed and notify the user if clipboard restoration fails.
 
 **Cross-app Windows beta.** Eligibility follows the focused editor rather
 than the executable name, app version, or filename. Unicode Win32 Edit,

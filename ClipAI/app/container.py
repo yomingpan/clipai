@@ -46,6 +46,7 @@ from ClipAI.platform.action_feedback import JsonlActionFeedbackStore
 from ClipAI.platform.user_preferences import JsonUserPreferencesStore
 from ClipAI.platform.personal_styles import JsonPersonalStyleStore, Utf8PersonalStyleFileReader
 from ClipAI.platform.hotkey import register_hotkeys_with_long_press
+from ClipAI.platform.editor_focus import settle_editor_focus
 from ClipAI.platform.selection import SystemSelectionCaptureAdapter
 from ClipAI.platform.filesystem import JsonlArchiveStore
 from ClipAI.platform.dotenv_preferences import DotenvModelPreferenceStore
@@ -557,6 +558,8 @@ def build_runtime(
         request_shutdown=lambda: enqueue(ShutdownApplication()),
     )
     runtime = AppRuntime(
+        settle_editor_focus=settle_editor_focus,
+        editor_is_current=selection_probe.source_is_current,
         activity=activity,
         shortcuts=bundle.shortcuts,
         view=view,

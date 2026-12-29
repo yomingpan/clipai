@@ -500,6 +500,10 @@ def test_registered_configurable_inline_chord_keeps_one_physical_hold(
 
 @pytest.mark.parametrize("long_press", [False, True])
 def test_notepad_translation_consumes_exact_physical_press_through_registrar(monkeypatch, long_press):
+    from ClipAI.core.models import ExternalWindowRef, SelectionSource
+
+    source = SelectionSource(ExternalWindowRef("hwnd:10", 1, 0), "hwnd:11")
+    monkeypatch.setattr("ClipAI.platform.hotkey.capture_windows_source", lambda: source)
     import ClipAI.platform.hotkey as module
     from ClipAI.core.commands import ShortcutPressEnded
 
@@ -582,7 +586,8 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
         starts = [event for event in events if isinstance(event, ShortcutPressStarted)]
         assert len(starts) == 1
         assert [event for event in events if isinstance(event, ShortcutPressInvoked)] == [
-            ShortcutPressInvoked(starts[0].press_id, "translate_to_english", "long" if long_press else "short")
+            ShortcutPressInvoked(starts[0].press_id, "translate_to_english", "long" if long_press else "short",
+                                 editor_source=None if long_press else source)
         ]
         assert [event for event in events if isinstance(event, ShortcutPressEnded)] == [
             ShortcutPressEnded(starts[0].press_id, "translate_to_english", "released")

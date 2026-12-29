@@ -3878,6 +3878,18 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     monkeypatch.setattr(FakeProvider, "execute", complete)
     if case == "menu":
         runtime.enqueue(StartAction("translate_to_english", "short"))
+    elif case == "notepad":
+        runtime._settle_editor_focus = lambda original, token: original == source and not token.is_cancelled
+        runtime._editor_is_current = lambda original: original == source
+        runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "translate_to_english", "short", editor_source=source))
+        runtime.drain_commands()
+        assert not module.foreground_workflow_id
+        # The first completion arrives after the second press has taken ownership.
+        runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(2), "translate_to_english", "short", editor_source=source))
+        supervisor.work["editor-focus:1"]()
+        runtime.drain_commands()
+        assert not module.foreground_workflow_id
+        supervisor.work["editor-focus:2"]()
     elif case == "long":
         runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "translate_to_english", "long"))
     else:
@@ -3948,4 +3960,4 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     else:
         expected = {"notepad": "Nice to see you this morning.", "paragraph": "Good morning.\n"}
         assert outputs.pasted == [expected.get(case, "Good morning.")] and not view.snapshots
-        assert "請核對" in notifier.messages[-1][1]
+        assert notifier.messages == []

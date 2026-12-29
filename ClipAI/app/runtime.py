@@ -7,7 +7,9 @@ from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, Acti
 from ClipAI.core.commands import CancelInlineDictation, DismissInlineDictationTerminal, ToggleInlineDictation, ConfirmInlineDictation, InlineDictationRefineSettled, InlineDictationRefineCancelAccepted, InlineDictationRefineCancelTimedOut, VoiceFinalizeWatchdogExpired
 from ClipAI.core.commands import SetInlineInputMode, InlineInputModePreferencesCompleted
 from ClipAI.core.commands import CopyInlineDictation, InlineDictationCopyCompleted
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from ClipAI.core.models import SelectionSource, ShortcutPressId
+from ClipAI.core.state import CancellationToken
 from ClipAI.core.models import InlineOrigin, WorkflowOrigin
 from ClipAI.services.english_direct_paste import english_shortcut
 from collections.abc import Callable
@@ -65,6 +67,14 @@ _ENTRY_PANEL_COMMANDS = (OpenUnifiedEntryPanel, EntryPanelDigitPressed, EntryPan
 logger = logging.getLogger("clipai.runtime")
 
 
+@dataclass(frozen=True)
+class _EditorFocusSettled:
+    press_id: ShortcutPressId
+    source: SelectionSource
+    action: StartAction
+    ready: bool
+
+
 class AppRuntime:
     """Owns the command queue and desktop runtime lifecycle; modules own command policy."""
 
@@ -99,7 +109,12 @@ class AppRuntime:
         managed_update: ManagedUpdateRuntimeModule | None = None,
         background_components: tuple[RuntimeComponent, ...] = (),
         activity: RuntimeActivityTracker | None = None,
+        settle_editor_focus: Callable[[SelectionSource, CancellationToken], bool] | None = None,
+        editor_is_current: Callable[[SelectionSource], bool] | None = None,
     ) -> None:
+        self._settle_editor_focus = settle_editor_focus
+        self._editor_is_current = editor_is_current
+        self._pending_editor: tuple[ShortcutPressId, CancellationToken] | None = None
         self._shortcuts = shortcuts
         self._view = view
         self._supervisor = supervisor
@@ -203,6 +218,7 @@ class AppRuntime:
         if self._stopping:
             return
         self._stopping = True
+        self._cancel_editor_wait()
         self._activity.reset_presses()
         teardown = [
             self._managed_update_module.stop if self._managed_update_module is not None else None,
@@ -243,7 +259,43 @@ class AppRuntime:
     def show_last_error(self) -> None:
         self._workflow_module.show_last_error()
 
+    def _cancel_editor_wait(self) -> None:
+        if self._pending_editor is not None:
+            _, token = self._pending_editor
+            self._pending_editor = None
+            token.cancel()
+
+    def _wait_for_editor(self, press_id: ShortcutPressId, source: SelectionSource, action: StartAction) -> None:
+        settle = self._settle_editor_focus
+        assert settle is not None
+        self._cancel_editor_wait()
+        token = CancellationToken()
+        self._pending_editor = (press_id, token)
+
+        def finish(ready: bool) -> None:
+            self.enqueue(_EditorFocusSettled(press_id, source, action, ready))
+
+        def work() -> None:
+            finish(settle(source, token))
+
+        try:
+            self._supervisor.submit(f"editor-focus:{press_id}", work, lambda _error: finish(False))
+        except RuntimeError:
+            finish(False)
+
     def _route(self, command: object) -> None:
+        if isinstance(command, _EditorFocusSettled):
+            if self._pending_editor is None or self._pending_editor[0] != command.press_id:
+                return
+            self._pending_editor = None
+            if command.ready and self._editor_is_current and self._editor_is_current(command.source):
+                self._route(command.action)
+            elif self._operation_tracker is not None:
+                self._operation_tracker.report_error("原編輯欄或選文已變更，請重新選取。")
+            return
+        if isinstance(command, (ShortcutPressStarted, StartAction, InterruptionRequested,
+                                InterruptCurrent, InterruptAll, CloseSession)):
+            self._cancel_editor_wait()
         if isinstance(command, (InterruptionRequested, InterruptCurrent, InterruptAll, CloseSession)):
             self._interruption_module.handle(command)
         elif isinstance(command, _SHORTCUT_INPUT_EVENTS):
@@ -267,6 +319,9 @@ class AppRuntime:
                     if (english_shortcut(command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey)
                             and isinstance(resolved, StartAction) and self._user_preferences_module.english_direct_paste):
                         resolved = replace(resolved, english_direct_paste=True)
+                        if command.editor_source is not None and self._settle_editor_focus is not None:
+                            self._wait_for_editor(command.press_id, command.editor_source, resolved)
+                            return
                     self._route(resolved)
             elif isinstance(command, ShortcutAttemptRejected):
                 self._workflow_module.reject_shortcut_attempt()

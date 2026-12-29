@@ -5,7 +5,7 @@ from typing import Literal, TypeAlias
 
 from ClipAI.core.errors import ActionLanguagePackErrorCode, InlineRefinementFailureReason
 from ClipAI.core.models import EntryActionRef, EntryInputPreparationId, EntryPanelDensity, FeedbackOutcome, InputDocument, InterruptionScope, ModelCatalogConnection, ModifierHoldId, PasteOutcome, PasteTarget, PreparedInput, PressType, ProviderSettingsInput, ResultRoute, ShortcutPressId, ShortcutPressOutcome, SpeechSpeed, SpeechTarget
-from ClipAI.core.models import ControlSurfaceRef, InlineInputMode, OutputOrigin
+from ClipAI.core.models import SelectionSource, ControlSurfaceRef, InlineInputMode, OutputOrigin
 from ClipAI.core.models import EntryInputPreparationPhase
 from ClipAI.core.managed_update import FailureCode
 from ClipAI.core.update_preparation import ManagedUpdatePreparationPhase
@@ -85,6 +85,7 @@ class ShortcutPressInvoked:
     press_id: ShortcutPressId
     shortcut_id: str
     press_type: PressType
+    editor_source: SelectionSource | None = None
 
 
 @dataclass(frozen=True)

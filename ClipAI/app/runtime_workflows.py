@@ -632,8 +632,6 @@ class WorkflowRuntimeModule:
                 captured = intent.captured_native_input()
                 if captured is not None:
                     invocation = replace(invocation, input_target=replace(target, document=captured))
-            if intent.target is not None and self._notifier is not None:
-                self._notifier.notify("ClipAI", "正在翻譯英文，貼上前會再次核對原選文。")
         if record.direct is not None or intent is not None:
             record = replace(record, direct=intent)
             self._records[workflow_id] = record

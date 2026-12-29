@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from ClipAI.core.hotkeys import GRAVE_KEY_ALIASES, GRAVE_KEY_TOKEN, RIGHT_ALT_TOKEN, canonicalize_hotkey, parse_hotkey_tokens
@@ -11,6 +11,8 @@ from ClipAI.core.commands import EntryPanelDigitPressed, InterruptionRequested, 
 from ClipAI.core.models import ModifierHoldId, ShortcutObservationSnapshot, ShortcutPressId, ShortcutPressRef
 from ClipAI.platform.keyboard_state import MODIFIER_KEYS, WINDOWS_OEM_KEY_TOKENS, windows_key_is_pressed
 from ClipAI.platform.keyboard_menu import mask_alt_menu
+from ClipAI.platform.selection_uia import capture_windows_source
+from ClipAI.core.models import SelectionSource
 from ClipAI.platform.window_focus import foreground_executable_name
 
 logger = logging.getLogger("clipai.hotkey")
@@ -88,6 +90,7 @@ class _WindowsHotkeyEventFilter:
         # None until down, otherwise remember both pass-through and consumed
         # presses so auto-repeat cannot change ownership mid-press.
         self._translation_trigger_consumed: bool | None = None
+        self.translation_source: SelectionSource | None = None
 
     @property
     def holds_translation_trigger(self) -> bool:
@@ -132,7 +135,9 @@ class _WindowsHotkeyEventFilter:
                 first_down = self._translation_trigger_consumed is None
                 if first_down:
                     self._translation_trigger_consumed = self._claim_translation_trigger()
+                    self.translation_source = None
                     if self.holds_translation_trigger:
+                        self.translation_source = capture_windows_source()
                         # With 2 consumed, Notepad can interpret the remaining Alt
                         # events as menu navigation and move focus out of the editor.
                         self._mask_consumed_alt_menu()
@@ -901,9 +906,18 @@ def register_hotkeys_with_long_press(
             return True
         return windows_key_is_pressed(token)
 
+    def forward(event: ShortcutInputEvent) -> None:
+        if isinstance(event, ShortcutPressEnded) and event.shortcut_id == "translate_to_english":
+            event_filter.translation_source = None
+        if (isinstance(event, ShortcutPressInvoked) and event.shortcut_id == "translate_to_english"
+                and event.press_type == "short" and event_filter.translation_source is not None):
+            event = replace(event, editor_source=event_filter.translation_source)
+            event_filter.translation_source = None
+        on_event(event)
+
     dispatcher = _HotkeyDispatcher(
         hotkeys,
-        on_event,
+        forward,
         long_press_sec=long_press_sec,
         diagnostics_enabled=diagnostics_enabled,
         key_is_pressed=physical_key_state,

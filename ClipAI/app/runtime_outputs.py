@@ -392,11 +392,9 @@ class ResultOutputRuntimeModule:
             result = preserved
         settled = self._operations.settle(result)
         if (direct and settled and self._notifier is not None
-                and command.outcome.delivery == "dispatched_unconfirmed"):
-            message = "已發出貼上指令，請核對原欄位。"
-            if command.outcome.cleanup == "failed":
-                message += "無法復原剪貼簿。"
-            self._notifier.notify("ClipAI", message)
+                and command.outcome.delivery == "dispatched_unconfirmed"
+                and command.outcome.cleanup == "failed"):
+            self._notifier.notify("ClipAI", "無法復原剪貼簿。請核對原欄位。")
 
     def _preserve_failed_paste_content(
         self,

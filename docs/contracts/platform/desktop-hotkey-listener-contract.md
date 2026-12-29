@@ -168,3 +168,16 @@ identity may clear listener state for a fresh physical hold after a missed OS
 release. Stale timers, injected events, shutdown and recovered pressed-state
 cannot emit a late open or digit.
 The listener never knows Panel category or Action IDs.
+
+## Notepad access keys during direct English translation
+
+The Windows filter attaches the foreground source observed on the first consumed
+2 keydown to the short English invocation. Only direct mode waits for that editor.
+Runtime schedules the check off the hook and UI threads and drops superseded
+results. The Windows adapter waits 75 ms for delayed Alt navigation. It may post
+one Escape pair to the same window's focused InputSiteWindowClass only after
+observing at least five small visible WinUI popup bridges on its thread.
+This is a heuristic for Notepad KeyTips. It never activates a window or sends a
+global Escape. A different source, changed native selection bounds during the
+wait, cancellation or timeout stops dispatch. Normal selection and paste
+validation still apply after focus returns.
