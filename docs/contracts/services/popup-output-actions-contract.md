@@ -2,7 +2,7 @@
 
 Speaker、copy、paste、archive 使用 selection-first：有非空 selection 時使用 selection，否則使用目前 displayed step 的 canonical content。UI 將 semantic text 與 operation ID 放進 typed command，runtime 不讀 Tk widget。
 
-所有 output action 先投影 `pending`，並以 operation ID 拒絕 stale completion。Copy、archive 與 speech 可進入 `succeeded / failed / cancelled`；Paste 不可宣稱已被目標程式消費，因此只有 `failed / cancelled / dispatched_unconfirmed / cleanup_failed` 四種 terminal acknowledgement。
+成功登記的 output action 投影 `pending`，行內聽寫由自己的互動狀態呈現。以 operation ID 拒絕 stale completion。Copy、archive 與 speech 可進入 `succeeded / failed / cancelled`。Paste 的四種 terminal acknowledgement 為 `failed / cancelled / dispatched_unconfirmed / cleanup_failed`。
 
 `OutputOperationCoordinator.settle(OutputOperationResult)` 是唯一 terminal
 入口，並同時結束 tracker handle 與 interruption lease。`begin()` 只投影
@@ -23,11 +23,10 @@ another_paste_active / clipboard_unavailable / unknown`。`PasteOutcome` 與
 message 來反推語意。
 
 `OutputActions.copy()` 由 container 注入同一個
-`ClipboardTransactionCoordinator`。Paste `failed` 或 `cancelled` 時，只有在
-temporary transaction 與 Paste membership 都釋放後，runtime 才把 active
-operation 的 canonical text 留在 clipboard，並提示使用者可自行 Ctrl+V。
-`dispatched_unconfirmed` 與 `cleanup_failed` 表示可能已送達，禁止 fallback
-copy，clipboard 必須逐位元不變。
+`ClipboardTransactionCoordinator`。符合復原條件的 Popup Paste 在確認未派送、
+釋放交易與 Paste membership 後，才複製凍結的原文。複製成功才提示可自行 Ctrl+V。
+重疊拒絕、過期回報、外部剪貼簿變更、較新的 Paste 正在執行、未確認派送與清理失敗時，
+保留剪貼簿現況。若復原失敗，單一回報同時攜帶原本的 `reason` 與 `recovery_reason`。
 
 Clipboard Preservation 採 fail-closed。只要 adapter 無法安全保存任一非冗餘原生格式，就必須在 clipboard mutation 與 Paste Dispatch 前以 `failed / not_dispatched` 結束。若 dispatch 已發生，cleanup failure 不得把 delivery truth 改寫成一般失敗；必須回報 `cleanup_failed` 並警告使用者先確認目標，避免盲目重試造成重複內容。
 

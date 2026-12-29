@@ -26,13 +26,19 @@ unobservable duplicate.
 Callers propagate `reason` through `PasteOutcome` and
 `OutputOperationResult`; they never recover semantics by comparing messages.
 
-For terminal `failed` and `cancelled`, runtime obtains canonical text from the
-active output-operation record and invokes the existing `OutputActions.copy()`.
+For an eligible Popup Paste that failed or was cancelled before dispatch,
+runtime uses the frozen canonical text and invokes the existing
+`OutputActions.copy()`. A busy rejection, stale result, external clipboard
+change, or newer active Paste skips automatic recovery. Direct output preserves
+its preview and Inline Dictation preserves its text for explicit Copy.
 The container wires that writer through its single
 `ClipboardTransactionCoordinator`, so durable writes serialize with temporary
 Paste ownership. `PasteOperationCoordinator` releases transaction and Paste
 membership before it emits completion. The acknowledgement then tells the user
 that manual Ctrl+V is available.
+
+If the recovery copy fails, the single output acknowledgement preserves the
+original `reason` and reports `recovery_reason=clipboard_unavailable`.
 
 For `dispatched_unconfirmed` and `cleanup_failed`, runtime performs no fallback
 copy and does not mutate the clipboard.

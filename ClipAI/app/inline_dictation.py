@@ -26,7 +26,7 @@ class InlineDictationCoordinator:
         executor: ActionExecutor | None,
         refine_action: ResolvedAction | None,
         binding: Callable[[], ProviderExecutionBinding | None],
-        paste: Callable[[str, PasteTarget, str, str], None],
+        paste: Callable[[str, PasteTarget | None, str, str], None],
         on_refine_settled: Callable[[str, str, str, bool, InlineRefinementFailureReason | None], None],
     ) -> None:
         self._provider_execution = provider_execution
@@ -41,22 +41,21 @@ class InlineDictationCoordinator:
             if refine:
                 self._on_refine_settled(interaction_id, operation_id, "", True, "failed")
             return False
+        if not refine:
+            self._paste(text, target, interaction_id, operation_id)
+            return False
         if not text.strip():
-            if refine:
-                self._on_refine_settled(interaction_id, operation_id, "", True, "failed")
+            self._on_refine_settled(interaction_id, operation_id, "", True, "failed")
             return False
         action, executor = self._refine_action, self._executor
         try:
-            binding = self._binding() if refine and action is not None and executor is not None else None
+            binding = self._binding() if action is not None and executor is not None else None
         except BaseException as error:
             logger.warning("Dictation refinement binding failed: %s", type(error).__name__)
             self._on_refine_settled(interaction_id, operation_id, "", True, "unavailable")
             return False
-        if not refine or action is None or executor is None or binding is None:
-            if refine:
-                self._on_refine_settled(interaction_id, operation_id, "", True, "unavailable")
-            elif target is not None:
-                self._paste(text, target, interaction_id, operation_id)
+        if action is None or executor is None or binding is None:
+            self._on_refine_settled(interaction_id, operation_id, "", True, "unavailable")
             return False
         cancellation = CancellationToken()
 

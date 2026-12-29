@@ -80,16 +80,16 @@ def test_inline_paste_uses_output_operation_without_creating_workflow() -> None:
     assert view.output_results == []
 
 
-def test_inline_paste_begin_failure_reports_terminal_acknowledgement() -> None:
+def test_inline_paste_admission_exception_reports_terminal_acknowledgement() -> None:
     runtime, _view, _supervisor, _outputs, _listener = make_runtime()
     module = runtime._result_output_module
     completions = []
     module._inline_paste_completion_sink = completions.append
 
-    def fail_begin(_intent):
-        raise RuntimeError("begin unavailable")
+    def fail_admission(_request):
+        raise RuntimeError("admission unavailable")
 
-    module._operations.begin = fail_begin
+    module._paste_operations.admit = fail_admission
     module.paste_inline("spoken words", PasteTarget("hwnd:1", 1, "Editor", "private", 1), "inline-1", "paste-1")
 
     assert len(completions) == 1
@@ -317,12 +317,15 @@ class FakePasteOperations:
         self.cancel_requested = False
         self.running = False
 
+    def has_active(self) -> bool:
+        return self.active is not None
+
     def admit(self, request: PasteRequest) -> bool:
         if self.active is not None:
             self.completion_sink(PasteOperationCompleted(
                 request.operation_id,
                 request.workflow_id,
-                PasteOutcome("failed", "not_dispatched", "not_required", "Paste still in progress."),
+                PasteOutcome("failed", "not_dispatched", "not_required", "Paste still in progress.", "another_paste_active"),
                 request.origin,
             ))
             return False
@@ -2418,6 +2421,7 @@ def test_new_visible_action_replaces_a_released_unpinned_popup() -> None:
     )
     view.context = ActiveWorkflowContext(hidden_id, step.step_id, step.result_text, "selected hidden text")
 
+    runtime._result_output_module._operations.begin(OutputOperationIntent("paste-op", hidden_id, "paste", step.result_text))
     runtime.enqueue(PasteOperationCompleted(
         "paste-op",
         hidden_id,
@@ -3353,6 +3357,7 @@ def test_dispatched_voice_paste_closes_the_unpinned_workflow_before_the_next_sho
         PasteTarget("hwnd:10", 42, "Notepad", "Untitled", 1),
     )
 
+    runtime._result_output_module._operations.begin(OutputOperationIntent("paste-op", workflow_id, "paste", "voice text"))
     runtime.enqueue(PasteOperationCompleted(
         "paste-op",
         workflow_id,
@@ -3370,6 +3375,7 @@ def test_dispatched_action_paste_allows_next_voice_shortcut_to_create_fresh_draf
     runtime.drain_commands()
     workflow_id = view.snapshots[-1].session_id
 
+    runtime._result_output_module._operations.begin(OutputOperationIntent("paste-op", workflow_id, "paste", "output"))
     runtime.enqueue(PasteOperationCompleted(
         "paste-op",
         workflow_id,
@@ -3533,12 +3539,101 @@ def test_overlapping_paste_on_the_single_popup_is_rejected_without_cancelling_ac
     assert view.output_results[-1].operation_id == "new-paste"
     assert view.output_results[-1].state == "failed"
     assert "new-paste" not in supervisor.work
+    assert runtime._result_output_module._operations.active_intent("old-paste", workflow_id, "paste") is not None
+    assert [item.operation_id for item in runtime._user_control.interrupt_current().operations] == ["old-paste"]
 
     supervisor.work["old-paste"]()
     runtime.drain_commands()
 
     assert view.workflow_controller(workflow_id) is controller
     assert _outputs.pasted == ["first"]
+    assert _outputs.clipboard_bits == b"\x00\xfforiginal\x00"
+    assert [result.state for result in view.output_results if result.operation_id == "old-paste"] == [
+        "pending", "dispatched_unconfirmed",
+    ]
+
+
+def test_late_paste_completion_does_not_release_popup_or_copy_into_new_paste() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    controller._snapshot = controller.snapshot.evolve(content="result")
+    runtime.enqueue(PasteResult(workflow_id, operation_id="old-paste"))
+    runtime.drain_commands()
+
+    runtime.enqueue(PasteResult(workflow_id, operation_id="new-paste"))
+    supervisor.work["old-paste"]()
+    runtime.enqueue(PasteOperationCompleted(
+        "old-paste", workflow_id, PasteOutcome("failed", "not_dispatched", "not_required")
+    ))
+    runtime.drain_commands()
+
+    assert runtime._workflow_module.has_foreground_workflow()
+    assert runtime._result_output_module._operations.active_intent("new-paste", workflow_id, "paste") is not None
+    assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
+    assert [result.state for result in view.output_results if result.operation_id == "old-paste"] == ["pending"]
+
+
+def test_paste_registration_failure_recovers_frozen_popup_selection(monkeypatch) -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    controller._snapshot = controller.snapshot.evolve(content="whole result")
+    module = runtime._result_output_module
+
+    def fail_lease(_operation):
+        raise RuntimeError("lease unavailable")
+
+    monkeypatch.setattr(runtime._user_control, "begin", fail_lease)
+    runtime.enqueue(PasteResult(workflow_id, text="selected portion", operation_id="failed-start"))
+    runtime.drain_commands()
+
+    assert not module._paste_operations.has_active()
+    assert module._operations.active_intent("failed-start", workflow_id, "paste") is None
+    assert "failed-start" not in supervisor.work
+    assert outputs.clipboard_bits == b"selected portion"
+    assert [result.state for result in view.output_results if result.operation_id == "failed-start"] == ["failed"]
+
+
+def test_inline_submit_failure_keeps_original_clipboard() -> None:
+    runtime, _view, supervisor, outputs, _listener = make_runtime()
+    module = runtime._result_output_module
+
+    def fail_submit(*args, **kwargs):
+        raise RuntimeError("worker unavailable")
+
+    supervisor.submit = fail_submit
+    module.paste_inline("recognized text", PasteTarget("hwnd:1", 1, "Editor", "private", 1), "inline-1", "paste-1")
+    runtime.drain_commands()
+
+    assert not module._paste_operations.has_active()
+    assert module._operations.active_intent("paste-1", "", "paste") is None
+    assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
+
+
+def test_old_popup_failure_cannot_copy_after_new_inline_paste_settles() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    module = runtime._result_output_module
+    module._operations.begin(OutputOperationIntent("old-popup", workflow_id, "paste", "old result"))
+    module.paste_inline("recognized text", PasteTarget("hwnd:1", 1, "Editor", "private", 1), "inline", "new-inline")
+    supervisor.work["new-inline"]()
+    runtime.drain_commands()
+
+    runtime.enqueue(PasteOperationCompleted(
+        "old-popup", workflow_id, PasteOutcome("failed", "not_dispatched", "not_required")
+    ))
+    runtime.drain_commands()
+
+    assert view.output_results[-1].operation_id == "old-popup"
+    assert view.output_results[-1].state == "failed"
+    assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
 
 
 def test_paste_captures_latest_target_when_operation_begins() -> None:
@@ -3676,7 +3771,8 @@ def test_failed_paste_fallback_copy_failure_settles_with_clipboard_reason() -> N
     runtime.drain_commands()
 
     assert view.output_results[-1].state == "failed"
-    assert view.output_results[-1].reason == "clipboard_unavailable"
+    assert view.output_results[-1].reason == "target_changed"
+    assert view.output_results[-1].recovery_reason == "clipboard_unavailable"
     assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
 
 

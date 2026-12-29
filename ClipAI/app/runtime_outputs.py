@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from enum import Enum, auto
 from typing import TypeAlias
 import logging
 import uuid
@@ -9,11 +10,11 @@ import uuid
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.commands import ArchiveResult, CopyResult, ExportDiagnostics, InlineDictationCopyCompleted, PasteOperationCompleted, PasteResult, SetAutomaticSpeechPaused, SetPopupSpeechSpeed, SpeakAcceptedResult, SpeakSelectionOrClipboard, ToggleSpeech
 from ClipAI.core.errors import CancelledError, InputError, PASTE_FAILURE_MESSAGES, PasteFailure, SpeechUnavailableError
-from ClipAI.core.models import SpeechTarget, WorkflowOrigin, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget
+from ClipAI.core.models import SpeechTarget, WorkflowOrigin, InlineOrigin, OutputOperationIntent, OutputOperationResult, PasteOutcome, PasteRequest, PasteTarget, UserFacingError
 from ClipAI.core.ports import DiagnosticsExporter, OperationTracker, OutputOperationPresenter, UserNotifier
 from ClipAI.core.state import SessionStatus
 from ClipAI.services.output_actions import OutputActions
-from ClipAI.services.output_operation import OutputOperationCoordinator, paste_outcome_result
+from ClipAI.services.output_operation import OutputOperationCoordinator, paste_outcome_result, should_recover_paste_to_clipboard
 from ClipAI.services.paste_target import PasteTargetCoordinator
 from ClipAI.services.paste_operation import PasteOperationCoordinator
 from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechJob
@@ -26,6 +27,21 @@ from ClipAI.support.diagnostics import IncidentReporter
 logger = logging.getLogger("clipai.runtime.outputs")
 
 ResultOutputRuntimeCommand: TypeAlias = CopyResult | PasteResult | PasteOperationCompleted | InlineDictationCopyCompleted | ArchiveResult | ToggleSpeech | SetPopupSpeechSpeed | SetAutomaticSpeechPaused | SpeakAcceptedResult | SpeakSelectionOrClipboard | ExportDiagnostics
+
+
+class PasteScheduleState(Enum):
+    START_FAILED = auto()
+    COMPLETION_MANAGED = auto()
+
+
+@dataclass(frozen=True)
+class PasteScheduleResult:
+    state: PasteScheduleState
+    failure: PasteFailure | None = None
+
+    def __post_init__(self) -> None:
+        if (self.state is PasteScheduleState.START_FAILED) != (self.failure is not None):
+            raise ValueError("Only a failed Paste start carries a failure")
 
 
 class ResultOutputRuntimeModule:
@@ -84,7 +100,7 @@ class ResultOutputRuntimeModule:
         elif isinstance(command, PasteResult):
             self._paste(command)
         elif isinstance(command, PasteOperationCompleted):
-            self._paste_completed(command)
+            self.complete_paste_output(command)
         elif isinstance(command, InlineDictationCopyCompleted):
             self._inline_copy_completed(command)
         elif isinstance(command, ArchiveResult):
@@ -109,6 +125,7 @@ class ResultOutputRuntimeModule:
             self._export_diagnostics()
 
     def close_workflow(self, workflow_id: str) -> None:
+        self._operations.discard_failed_paste_registration(workflow_id)
         paste_operation_id = self._paste_operations.request_cancel_for_workflow(workflow_id)
         if paste_operation_id is not None:
             self._supervisor.cancel_many((paste_operation_id,), lambda: None)
@@ -216,83 +233,63 @@ class ResultOutputRuntimeModule:
                 ),
             )
             return
-        self._schedule_paste(OutputOperationIntent(operation_id, command.session_id, "paste", text), target)
+        intent = OutputOperationIntent(operation_id, command.session_id, "paste", text)
+        result = self._schedule_paste(intent, target)
+        if result.failure is not None:
+            self._reject_paste(operation_id, command.session_id, text, result.failure)
 
-    def paste_english(self, workflow_id: str, step_id: str, operation_id: str, text: str, target: PasteTarget) -> bool:
+    def paste_english(
+        self, workflow_id: str, step_id: str, operation_id: str, text: str, target: PasteTarget
+    ) -> PasteScheduleResult:
         if not target.direct_selection or not text.strip():
-            return False
+            return PasteScheduleResult(
+                PasteScheduleState.START_FAILED,
+                PasteFailure("target_changed", "無法確認原選取欄位。"),
+            )
         origin = WorkflowOrigin(workflow_id, step_id)
         return self._schedule_paste(OutputOperationIntent(operation_id, workflow_id, "paste", text, origin), target)
 
-    def _schedule_paste(self, intent: OutputOperationIntent, target: PasteTarget) -> bool:
+    def _schedule_paste(self, intent: OutputOperationIntent, target: PasteTarget) -> PasteScheduleResult:
         operation_id = intent.operation_id
-        try:
-            self._operations.begin(intent)
-        except BaseException as exc:
-            logger.error("Could not begin paste session_id=%s: %s", intent.workflow_id, exc)
-            return False
         try:
             admitted = self._paste_operations.admit(
                 PasteRequest(operation_id, intent.workflow_id, intent.text, target, intent.origin)
             )
-        except BaseException as exc:
-            self._operations.fail(intent, exc)
-            logger.error("Could not admit paste session_id=%s: %s", intent.workflow_id, exc)
-            return False
+        except Exception as error:
+            logger.error("Could not admit Paste %s: %s", operation_id, type(error).__name__)
+            failure = error if isinstance(error, PasteFailure) else PasteFailure("unknown", PASTE_FAILURE_MESSAGES["unknown"])
+            return PasteScheduleResult(PasteScheduleState.START_FAILED, failure)
         if not admitted:
-            logger.warning("Ignored overlapping Paste Operation workflow_id=%s", intent.workflow_id)
-            return True
+            return PasteScheduleResult(PasteScheduleState.COMPLETION_MANAGED)
         try:
-            self._supervisor.submit(
-                intent.operation_id,
-                lambda: self._paste_operations.execute(intent.operation_id),
-                lambda error: logger.error("Paste failed session_id=%s: %s", intent.workflow_id, error),
-                task_class="interactive",
-                cancellation_hook=lambda: self._paste_operations.request_cancel(intent.operation_id),
-            )
-        except BaseException as exc:
-            self._paste_operations.fail_to_start(intent.operation_id, exc)
-            logger.error("Could not schedule paste session_id=%s: %s", intent.workflow_id, exc)
-        return True
-
-    def paste_inline(self, text: str, target: PasteTarget, interaction_id: str, operation_id: str) -> None:
-        """Dispatch explicit dictation through the shared Paste Operation owner."""
-        if not text.strip():
-            self._inline_paste_completion_sink(PasteOperationCompleted(
-                operation_id, "", PasteOutcome("failed", "not_dispatched", "not_required", "No recognized text is available."), InlineOrigin(interaction_id)
-            ))
-            return
-        workflow_id = ""
-        origin = InlineOrigin(interaction_id)
-        intent = OutputOperationIntent(operation_id, workflow_id, "paste", text, origin)
-        begun = False
-        admitted = False
-        try:
-            self._operations.begin(intent)
-            begun = True
-            admitted = self._paste_operations.admit(
-                PasteRequest(operation_id, workflow_id, text, target, origin)
-            )
-            if not admitted:
-                logger.warning("Inline Paste Operation was not admitted")
-                return
+            self._operations.begin(intent, retain_on_failure=True)
             self._supervisor.submit(
                 operation_id,
                 lambda: self._paste_operations.execute(operation_id),
-                lambda error: logger.error("Inline paste failed: %s", type(error).__name__),
+                lambda error: logger.error("Paste %s failed: %s", operation_id, type(error).__name__),
                 task_class="interactive",
                 cancellation_hook=lambda: self._paste_operations.request_cancel(operation_id),
             )
         except BaseException as error:
-            if admitted:
-                self._paste_operations.fail_to_start(operation_id, error)
-            elif begun:
-                self._operations.fail(intent, error)
-            if not admitted:
-                self._inline_paste_completion_sink(PasteOperationCompleted(
-                    operation_id, "", PasteOutcome("failed", "not_dispatched", "not_required", type(error).__name__), origin
-                ))
-            logger.error("Could not dispatch inline paste: %s", type(error).__name__)
+            failure = error if isinstance(error, PasteFailure) else PasteFailure("unknown", PASTE_FAILURE_MESSAGES["unknown"])
+            self._paste_operations.fail_to_start(operation_id, failure)
+            logger.error("Could not start Paste %s: %s", operation_id, type(error).__name__)
+        return PasteScheduleResult(PasteScheduleState.COMPLETION_MANAGED)
+
+    def paste_inline(self, text: str, target: PasteTarget | None, interaction_id: str, operation_id: str) -> None:
+        """Dispatch explicit dictation through the shared Paste Operation owner."""
+        origin = InlineOrigin(interaction_id)
+        if not text.strip():
+            failure = PasteFailure("unknown", "No recognized text is available.")
+        elif target is None:
+            failure = PasteFailure("no_target_observed", PASTE_FAILURE_MESSAGES["no_target_observed"])
+        else:
+            result = self._schedule_paste(OutputOperationIntent(operation_id, "", "paste", text, origin), target)
+            failure = result.failure
+        if failure is not None:
+            self._inline_paste_completion_sink(PasteOperationCompleted(
+                operation_id, "", PasteOutcome("failed", "not_dispatched", "not_required", str(failure), failure.reason), origin
+            ))
 
     def copy_inline(self, text: str, interaction_id: str, operation_id: str) -> None:
         intent = OutputOperationIntent(operation_id, "", "copy", text, InlineOrigin(interaction_id))
@@ -335,23 +332,11 @@ class ResultOutputRuntimeModule:
         failure: PasteFailure,
     ) -> None:
         intent = OutputOperationIntent(operation_id, workflow_id, "paste", text)
-        try:
-            self._operations.begin(intent)
-            result = paste_outcome_result(
-                intent,
-                PasteOutcome(
-                    "failed",
-                    "not_dispatched",
-                    "not_required",
-                    str(failure),
-                    failure.reason,
-                ),
-            )
-            preserved = self._preserve_failed_paste_content(intent, result)
-            if preserved is not None:
-                self._operations.settle(preserved)
-        except BaseException as exc:
-            logger.error("Could not reject paste workflow_id=%s: %s", workflow_id, exc)
+        outcome = PasteOutcome("failed", "not_dispatched", "not_required", str(failure), failure.reason)
+        result = paste_outcome_result(intent, outcome)
+        if should_recover_paste_to_clipboard(intent, outcome) and not self._paste_operations.has_active():
+            result = self._preserve_failed_paste_content(intent, result)
+        self._operations.present_paste_rejection(result)
 
     def _archive(self, command: ArchiveResult) -> None:
         controller = self._workflow_controller(command.session_id)
@@ -373,51 +358,49 @@ class ResultOutputRuntimeModule:
             intent.operation_id, intent.workflow_id, intent.kind, "succeeded"
         ))
 
-    def _paste_completed(self, command: PasteOperationCompleted) -> None:
-        intent = self._operations.active_intent(
-            command.operation_id,
-            command.workflow_id,
-            "paste",
-        )
-        if intent is None:
-            return
+    def complete_paste_output(self, command: PasteOperationCompleted) -> bool:
+        """Settle matching output and authorize any subsequent Workflow projection."""
+        intent = self._operations.active_intent(command.operation_id, command.workflow_id, "paste")
+        if intent is None or intent.origin != command.origin:
+            if command.origin is None and command.outcome.reason == "another_paste_active":
+                rejected = OutputOperationIntent(command.operation_id, command.workflow_id, "paste", "")
+                self._operations.present_paste_rejection(paste_outcome_result(rejected, command.outcome))
+            return False
         result = paste_outcome_result(intent, command.outcome)
-        direct = isinstance(intent.origin, WorkflowOrigin) and intent.origin.direct_step_id
-        if not direct and result.state in {"failed", "cancelled"} and not (
-            isinstance(intent.origin, InlineOrigin) and result.state == "cancelled"
-        ):
-            preserved = self._preserve_failed_paste_content(intent, result)
-            if preserved is None:
-                return
-            result = preserved
-        settled = self._operations.settle(result)
-        if (direct and settled and self._notifier is not None
-                and command.outcome.delivery == "dispatched_unconfirmed"
+        direct = isinstance(intent.origin, WorkflowOrigin) and bool(intent.origin.direct_step_id)
+        latest = self._operations.is_latest_paste(command.operation_id)
+        if latest and should_recover_paste_to_clipboard(intent, command.outcome) and not self._paste_operations.has_active():
+            result = self._preserve_failed_paste_content(intent, result)
+        try:
+            settled = self._operations.settle(result)
+        except Exception as error:
+            # Settlement removes the matching record before calling the tracker or presenter.
+            logger.error("Paste %s acknowledgement failed: %s", command.operation_id, type(error).__name__)
+            settled = True
+        if (latest and settled and direct
+                and self._notifier is not None and command.outcome.delivery == "dispatched_unconfirmed"
                 and command.outcome.cleanup == "failed"):
             self._notifier.notify("ClipAI", "無法復原剪貼簿。請核對原欄位。")
+        return settled and (latest or direct)
 
     def _preserve_failed_paste_content(
-        self,
-        intent: OutputOperationIntent,
-        result: OutputOperationResult,
-    ) -> OutputOperationResult | None:
-        if not intent.text:
-            return result
+        self, intent: OutputOperationIntent, result: OutputOperationResult,
+    ) -> OutputOperationResult:
         try:
             self._output_actions.copy(intent.text)
-        except BaseException:
-            failure = PasteFailure(
-                "clipboard_unavailable",
-                PASTE_FAILURE_MESSAGES["clipboard_unavailable"],
-            )
-            self._operations.fail(intent, failure)
-            return None
-        fallback = "結果已保留在剪貼簿，可切回目標視窗自行按 Ctrl+V。"
-        if result.error is not None:
+        except Exception as error:
+            failure = PasteFailure("clipboard_unavailable", PASTE_FAILURE_MESSAGES["clipboard_unavailable"])
+            logger.error("Paste %s recovery failed (%s, %s): %s",
+                         intent.operation_id, result.reason, failure.reason, type(error).__name__)
+            primary = result.error.message if result.error is not None else (result.message or "貼上已取消。")
             return replace(
                 result,
-                error=replace(result.error, message=f"{result.error.message} {fallback}"),
+                error=UserFacingError(f"{primary} {failure} 請從預覽手動複製。", ""),
+                recovery_reason=failure.reason,
             )
+        fallback = "結果已保留在剪貼簿，可切回目標視窗自行按 Ctrl+V。"
+        if result.error is not None:
+            return replace(result, error=replace(result.error, message=f"{result.error.message} {fallback}"))
         return replace(result, message=f"{result.message or '貼上已取消。'} {fallback}")
 
     def _speak_selection_or_clipboard(self) -> None:

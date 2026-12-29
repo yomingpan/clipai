@@ -466,6 +466,7 @@ class OutputOperationResult:
     message: str = ""
     reason: PasteFailureReason | None = None
     origin: OutputOrigin | None = None
+    recovery_reason: PasteFailureReason | None = None
 
     def __post_init__(self) -> None:
         common_states = {"pending", "failed", "cancelled"}

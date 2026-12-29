@@ -244,6 +244,8 @@ class _PopupControlState:
                 return (SetOutputActionEnabled(_slot_id(result.kind), False),)
             return ()
         if current_operation_id != result.operation_id:
+            if result.kind == "paste" and current_operation_id and result.reason == "another_paste_active":
+                return (ShowOutputMessage(result.error.message if result.error else "正在貼上", 1500),)
             return ()
 
         self._operations.pop(result.kind, None)
@@ -491,6 +493,8 @@ def _feedback_actions(
             actions.append(ShowOutputMessage(result.message, 3000))
         return tuple(actions)
     if result.state == "cancelled" and result.kind == "paste":
+        if result.recovery_reason is not None and result.error is not None:
+            return (ShowOutputMessage(result.error.message, 2500),)
         return (ShowOutputMessage(result.message or "已取消貼上", 1500),)
     if result.state == "failed":
         actions = [PulseOutputAction(slot_id, error=True)]

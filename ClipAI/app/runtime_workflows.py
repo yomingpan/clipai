@@ -1254,8 +1254,9 @@ class WorkflowRuntimeModule:
             return
         operation_id = uuid.uuid4().hex
         self._records[command.workflow_id] = replace(record, direct=replace(intent, operation_id=operation_id))
-        if not output.paste_english(command.workflow_id, step.step_id, operation_id, intent.replacement_text(step), intent.target):
-            self._preview_direct(command.workflow_id, record, "無法啟動貼上，已改為預覽。")
+        start = output.paste_english(command.workflow_id, step.step_id, operation_id, intent.replacement_text(step), intent.target)
+        if start.failure is not None:
+            self._preview_direct(command.workflow_id, record, f"{start.failure} 已改為預覽。")
 
     def finish_direct_paste(self, command: PasteOperationCompleted) -> None:
         record = self._records.get(command.workflow_id)

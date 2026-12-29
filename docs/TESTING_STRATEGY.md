@@ -241,6 +241,10 @@ Service 與 runtime sims 必須覆蓋以下 dispatch × cleanup × cancellation
 另外必須驗證：
 
 - container-wide single-flight；重疊請求明確失敗，不排隊、不取代。
+- Popup、直接輸出與行內聽寫共用排程。重疊拒絕保留第一筆的取消權與終止回報，
+  較舊的完成通知不得釋放新操作的前景或覆寫剪貼簿。
+- 已接納但登記失敗時，釋放 tracker 與 lease，保留凍結原文供一次結算。
+  復原複製失敗時，同一終止回報保留原始原因與復原原因。
 - worker 前取消回報 `cancelled / not_dispatched`，且 cleanup 後恰好一次完成。
 - worker 中取消等待真實 cleanup 與 dispatch outcome，不提早釋放 membership。
 - dispatch 後只有 `dispatched_unconfirmed` 或 `cleanup_failed`，不得出現

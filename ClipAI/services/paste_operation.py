@@ -39,6 +39,10 @@ class PasteOperationCoordinator:
         self._active: _ActivePaste | None = None
         self._lock = threading.RLock()
 
+    def has_active(self) -> bool:
+        with self._lock:
+            return self._active is not None
+
     def admit(self, request: PasteRequest) -> bool:
         with self._lock:
             if self._active is not None:

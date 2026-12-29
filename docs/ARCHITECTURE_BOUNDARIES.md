@@ -565,6 +565,11 @@ Prompt template 與可調整語意內容目前放在 `config/actions.yaml` 的 A
   scheduling, not Paste membership or settlement.
 - The container admits one Paste Operation at a time. Overlap is rejected with
   an identified failure; it is never queued and never replaces active work.
+- Popup, direct output, and Inline Dictation share one runtime scheduler.
+  Paste admission precedes output registration. Registration and submission
+  failures after admission settle through the Paste coordinator. Failed
+  registration releases resources and retains only the matching output intent
+  for recovery and acknowledgement.
 - Cancellation is an intent. A running Paste Operation remains active until the
   coordinator knows dispatch and cleanup truth. Exactly one typed
   `PasteOperationCompleted` command carries that truth back through the ordered

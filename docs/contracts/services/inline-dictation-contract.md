@@ -59,6 +59,10 @@ explicit recovery. The transfer does not authorize Paste or Action execution.
 | No speech or recognition failure | Stop without usable canonical text. | No Paste; show a truthful retryable failure. Preserved recognized text remains recoverable when available. |
 | Refinement unavailable, failed, or empty | Preserve the original text and show complete text in recovery. | Offer explicit Paste raw, Copy, or Discard. Never silently Paste the original. |
 | Frozen target invalid or focus refused | Reject the Paste attempt without selecting a new foreground target. | Keep complete text and Copy/manual-paste guidance visible. |
+
+Inline Dictation uses the shared Paste scheduling path. Paste failure preserves
+recognized text in Recovery across admission, registration, submission, and
+dispatch failures. Durable clipboard writes require the user's explicit Copy.
 | Esc during capture, refinement, or Paste | Cancel only the matching operation. | After discard, no new Paste admission; wait for provider cancellation admission or Paste settlement before allowing a new capture. Dispatch cannot be undone. |
 | Paste terminal acknowledgement | Route the matching Paste Operation outcome to the controller. | `dispatched_unconfirmed` says the shortcut was sent and asks the user to check the original field; `failed`, `cancelled`, and `cleanup_failed` show their distinct recovery and cleanup truth. Never claim insertion success. |
 

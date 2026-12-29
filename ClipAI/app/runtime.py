@@ -431,13 +431,16 @@ class AppRuntime:
             if self._personal_styles_module is not None:
                 self._personal_styles_module.handle(cast(PersonalStyleRuntimeCommand, command))
         elif isinstance(command, PasteOperationCompleted):
-            self._result_output_module.handle(command)
+            settled = self._result_output_module.complete_paste_output(command)
             if isinstance(command.origin, InlineOrigin):
                 if self._voice_input_module is not None:
                     self._voice_input_module.handle_inline_paste_completion(command)
                 return
             if isinstance(command.origin, WorkflowOrigin) and command.origin.direct_step_id:
-                self._workflow_module.finish_direct_paste(command)
+                if settled or command.outcome.reason == "another_paste_active":
+                    self._workflow_module.finish_direct_paste(command)
+                return
+            if not settled:
                 return
             disposition = self._workflow_module.observe_paste_completion(command)
             if disposition == "closed":

@@ -169,6 +169,44 @@ def test_coordinator_owns_lease_through_replacement_and_terminal_settlement() ->
     assert [item.operation_id for item in user_control.interrupt_all().operations] == ["new"]
 
 
+@pytest.mark.parametrize("kind", ["copy", "archive", "speech", "paste"])
+def test_failed_pending_presentation_releases_resources_and_reports_once(kind) -> None:
+    class FailingPresenter(Presenter):
+        def present_output_operation(self, result) -> None:
+            super().present_output_operation(result)
+            if result.state == "pending":
+                raise RuntimeError("pending unavailable")
+
+    class Tracker:
+        failed = 0
+
+        def start(self, _identity, _kind):
+            return self
+
+        def fail(self) -> None:
+            self.failed += 1
+
+    presenter = FailingPresenter()
+    user_control = UserControlCoordinator()
+    tracker = Tracker()
+    coordinator = OutputOperationCoordinator(presenter, tracker)
+    coordinator.bind_user_control(user_control)
+    intent = OutputOperationIntent("op", "workflow", kind, "text")
+    admitted_paste = kind == "paste"
+
+    with pytest.raises(RuntimeError, match="pending unavailable"):
+        coordinator.begin(intent, retain_on_failure=admitted_paste)
+
+    assert tracker.failed == 1
+    assert user_control.interrupt_all().operations == ()
+    if admitted_paste:
+        assert [result.state for result in presenter.results] == ["pending"]
+        assert coordinator.active_intent("op", "workflow", "paste") == intent
+        assert coordinator.fail(intent, RuntimeError("start failed"))
+    assert coordinator.active_intent("op", "workflow", kind) is None
+    assert [result.state for result in presenter.results] == ["pending", "failed"]
+
+
 def test_tracker_failure_cannot_orphan_interruption_lease() -> None:
     class Handle:
         def fail(self) -> None:
