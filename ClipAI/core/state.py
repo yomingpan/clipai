@@ -114,6 +114,7 @@ class SessionSnapshot:
     question_composer_revision: int = 0
     input_recovery: InputRecovery | None = field(default=None, repr=False)
     can_regenerate: bool = False
+    output_preview_reason: str = ""
 
     def evolve(self, **changes: object) -> SessionSnapshot:
         return replace(self, revision=self.revision + 1, **changes)

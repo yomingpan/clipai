@@ -9,6 +9,7 @@ from ClipAI.core.models import ExternalWindowWaitPolicy, InlineInputMode, Inline
 from ClipAI.core.models import ActionFeedbackRecord, ActionLanguagePackSelectionRead, ActionLanguagePackSelectionState, ActiveWorkflowContext, ApplicationStatus, DisplayMetrics, EntryPanelSnapshot, EnvironmentSetting, ExternalWindowActivationOutcome, ExternalWindowRef, GuidancePreferences, ImageContent, LLMProviderEvent, LLMRequest, ManagedUpdatePresentation, ModelSelectionState, ModifierHoldId, OperationKind, OutputOperationResult, PasteDispatchReceipt, PasteTarget, PersonalStyleCollection, PersonalStyleState, ProviderSelectionState, ProviderSettingsState, ShortcutGuideSnapshot, ShortcutObservationSnapshot, SpeechRequest, SpeechSpeedState, UserFacingError, UserPreferences, WorkflowAttention
 from ClipAI.core.state import CancellationToken, SessionSnapshot
 from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource
+from ClipAI.core.models import ShortcutOutputSettingsState
 from ClipAI.core.voice import InlineDictationView, VoiceCaptureId, VoiceCaptureSurfaceContext, VoiceEngineEvent, VoiceLanguage, VoiceProjection, VoiceSetupId
 
 
@@ -88,6 +89,8 @@ class WorkflowAttentionPresenter(Protocol):
 class EntryPanelPresenter(Protocol):
     def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> bool | None: ...
 
+    def handoff_entry_panel_focus(self, panel_id: str, target: ExternalWindowRef) -> bool: ...
+
     def transition_entry_panel_to_popup(
         self,
         panel_id: str,
@@ -101,6 +104,12 @@ class ApplicationView(ResultPresenter, Protocol):
     def run(self, command_pump: Callable[[], None]) -> None: ...
 
     def stop(self) -> None: ...
+
+    def show_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None: ...
+
+    def set_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None: ...
+
+    def close_shortcut_output_settings(self) -> None: ...
 
     def present_paste_target(self, target: PasteTarget | None) -> None: ...
 
@@ -326,6 +335,8 @@ class NativeWindowSurface(Protocol):
         ...
 
     def owns_foreground(self, toolkit_child_id: int) -> bool: ...
+
+    def handoff_foreground(self, toolkit_child_id: int, target: ExternalWindowRef) -> bool: ...
 
     def set_ime_composition_font(
         self,

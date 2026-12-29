@@ -1,4 +1,4 @@
-"""One opt-in shortcut. Native editor and Word eligibility checks."""
+"""Selection-bound English paste eligibility for shortcut and Panel intents."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from ClipAI.core.errors import PasteFailure
 from ClipAI.core.commands import AppCommand, ShortcutPressInvoked, StartAction
-from ClipAI.core.models import InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
+from ClipAI.core.models import DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
 
 # Word uses a deliberately closed vocabulary. No inference from length, confidence or profile.
 _TRANSLATIONS = {
@@ -16,7 +16,7 @@ _TRANSLATIONS = {
     "明天見。": "See you tomorrow.",
 }
 UNVERIFIED = "尚未確認此版本的 Word 正文能一次復原，已改為預覽。"
-WINDOW_CHANGED = "原視窗已切換，為避免貼錯位置，已改為預覽。"
+WINDOW_CHANGED = "原視窗已切換，未貼回。以下是譯文預覽。"
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,7 @@ class EnglishPasteIntent:
     target: PasteTarget | None
     reason: str = ""
     operation_id: str = ""
+    panel_selection: bool = False
 
     def captured_native_input(self) -> InputDocument | None:
         proof = self.target.direct_selection if self.target else None
@@ -51,7 +52,14 @@ class EnglishPasteIntent:
             return "來源不是外部選取文字，已改為預覽。"
         if self.reason:
             return self.reason
-        if self.target is None or current != replace(self.target, direct_selection=None):
+        if self.target is None:
+            return WINDOW_CHANGED
+        expected = replace(self.target, direct_selection=None)
+        if self.panel_selection and current is not None and expected.external_focus_epoch:
+            # Dismissing ClipAI can generate another observation of the same editor.
+            # A visit to another external window always changes the epoch.
+            expected = replace(expected, observation_sequence=current.observation_sequence)
+        if current != expected:
             return WINDOW_CHANGED
         proof = self.target.direct_selection
         if proof and proof.method == "native_edit":
@@ -85,6 +93,18 @@ def english_shortcut(trigger: ShortcutPressInvoked, intent: AppCommand, hotkey: 
     )
 
 
+def prepare_direct_paste(
+    source: SelectionSource,
+    read_direct_selection: Callable[[SelectionSource], DirectSelection | None],
+) -> DirectPastePreparation:
+    try:
+        return DirectPastePreparation(read_direct_selection(source))
+    except PasteFailure as error:
+        return DirectPastePreparation(reason=f"{error} 已改為預覽。")
+    except Exception:
+        return DirectPastePreparation(reason="無法讀取原選取範圍，已改為預覽。")
+
+
 def bind_english_paste(
     step_id: str, source: InputTarget, target: PasteTarget | None,
     read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None,
@@ -93,19 +113,25 @@ def bind_english_paste(
     if source.kind != "external_text" or request is None or request.source is None:
         return EnglishPasteIntent(step_id, None, "無法確認原外部選取欄位，已改為預覽。")
     window = request.source.window
-    if (not target or target.window_token != window.window_token or target.process_id != window.process_id):
+    if not target or target.window_token != window.window_token or target.process_id != window.process_id:
         return EnglishPasteIntent(step_id, None, WINDOW_CHANGED)
     app = target.application_name.casefold()
-    try:
-        proof = read_direct_selection(request.source) if read_direct_selection else None
-    except PasteFailure as error:
-        return EnglishPasteIntent(step_id, None, f"{error} 已改為預覽。")
-    except Exception:
-        return EnglishPasteIntent(step_id, None, "無法讀取原選取範圍，已改為預覽。")
+    preparation = source.prepared_direct_paste
+    if preparation is None:
+        preparation = (
+            prepare_direct_paste(request.source, read_direct_selection)
+            if read_direct_selection is not None else DirectPastePreparation()
+        )
+    if preparation.reason:
+        return EnglishPasteIntent(step_id, None, preparation.reason)
+    proof = preparation.selection
     if proof is None:
         reason = UNVERIFIED if app == "winword" else "無法確認原欄位支援可復原的文字替換，已改為預覽。"
         return EnglishPasteIntent(step_id, None, reason)
     if (proof.application != app or proof.source != request.source or not proof.text or not proof.build
             or not proof.document or proof.start < 0 or proof.end - proof.start != len(proof.text.encode("utf-16-le")) // 2):
         return EnglishPasteIntent(step_id, None, "無法確認可編輯正文與原選取範圍，已改為預覽。")
-    return EnglishPasteIntent(step_id, replace(target, direct_selection=proof))
+    return EnglishPasteIntent(
+        step_id, replace(target, direct_selection=proof),
+        panel_selection=source.prepared_direct_paste is not None,
+    )

@@ -1816,6 +1816,7 @@ def test_popup_render_is_the_content_free_field_group_projection_seam() -> None:
         enabled_actions=("copy", "archive"),
         speaking=True,
         feedback=feedback,
+        output_preview_reason="Preview reason",
     )
     surface = BaseResultSurface.__new__(BaseResultSurface)
     surface._last_model = None
@@ -1824,6 +1825,7 @@ def test_popup_render_is_the_content_free_field_group_projection_seam() -> None:
     surface.set_pinned_state = lambda value: events.append(("pinned", value))
     surface._set_title = lambda value: events.append(("title", value))
     surface._set_source_preview = lambda value: events.append(("source", value))
+    surface._set_output_preview_reason = lambda value: events.append(("preview_reason", value))
     surface._set_model = lambda value: events.append(("model", value))
     surface._set_back_available = lambda value: events.append(("back", value))
     surface._configure_action_contract = lambda value, source: events.append(("contract", value, source))
@@ -1844,6 +1846,7 @@ def test_popup_render_is_the_content_free_field_group_projection_seam() -> None:
         ("model", "model"),
         ("back", True),
         ("contract", contract, "selection"),
+        ("preview_reason", "Preview reason"),
         ("actions", ("copy", "archive")),
         ("speaking", True),
         ("feedback", contract, "idle", "", True),

@@ -16,6 +16,7 @@ from ClipAI.core.commands import (
 from ClipAI.core.models import (
     ActionStartAdmission,
     ActiveWorkflowContext,
+    DirectSelection,
     EntryActionRef,
     ExternalWindowActivationOutcome,
     ExternalWindowRef,
@@ -36,6 +37,7 @@ class Presenter:
     def __init__(self, events: list[str] | None = None) -> None:
         self.snapshots = []
         self.popup_transitions = []
+        self.focus_handoffs = []
         self.events = events
 
     def present_entry_panel(self, snapshot) -> None:
@@ -45,6 +47,11 @@ class Presenter:
 
     def transition_entry_panel_to_popup(self, panel_id, workflow_id) -> None:
         self.popup_transitions.append((panel_id, workflow_id))
+
+    def handoff_entry_panel_focus(self, panel_id, target) -> bool:
+        self.focus_handoffs.append((panel_id, target))
+        self.present_entry_panel(None)
+        return True
 
 
 class Supervisor:
@@ -67,6 +74,7 @@ class Workflows:
         self.foreground_workflow_id = foreground_workflow_id
         self.block_reason = block_reason
         self.starts = []
+        self.direct_requests = []
 
     def start_action(
         self,
@@ -74,11 +82,13 @@ class Workflows:
         press_type,
         *,
         result_route="popup",
+        direct=False,
         input_target=None,
         admission_origin="shortcut",
         before_first_projection=None,
     ):
         self.starts.append((action_id, press_type, result_route, input_target, admission_origin))
+        self.direct_requests.append(direct)
         if before_first_projection is not None:
             before_first_projection("workflow-1")
         return ActionStartAdmission("accepted", workflow_id="workflow-1")
@@ -138,6 +148,7 @@ def make_module(
     events: list[str] | None = None,
     recent_actions: RecentActionHistory | None = None,
     consume_numeric_hint=lambda: False,
+    read_direct_selection=None,
 ):
     bundle = load_config_bundle()
     coordinator = EntryPanelCoordinator(bundle.entry_panel)
@@ -167,6 +178,7 @@ def make_module(
         presenter=presenter,
         recent_actions=recent_actions,
         consume_numeric_hint=consume_numeric_hint,
+        read_direct_selection=read_direct_selection,
     )
     return module, coordinator, presenter, supervisor, workflows, activator, inputs, commands, external
 
@@ -430,6 +442,49 @@ def test_external_input_is_frozen_at_open_and_selection_never_recaptures() -> No
     assert presenter.popup_transitions == [(panel_id, "workflow-1")]
 
 
+def test_english_panel_paste_uses_frozen_proof_and_never_changes_the_numbered_route():
+    class SelectedInputs(Inputs):
+        def begin_selection(self, target=None):
+            return SelectionCaptureRequest("capture", SelectionSource(target, "hwnd:20"))
+
+    captured = []
+
+    def read_selection(source):
+        proof = DirectSelection(
+            source, "edit", "Document", 0, len("selected at open"),
+            "selected at open", "notepad", b"digest", method="native_edit",
+        )
+        captured.append(proof)
+        return proof
+
+    module, _, presenter, supervisor, workflows, _, inputs, commands, _ = make_module(
+        input_resolver=SelectedInputs(), read_direct_selection=read_selection,
+    )
+    first = module.open().panel_id
+    complete_external_preparation(module, supervisor, commands)
+    translation = EntryActionRef("translate_to_english", "short")
+    module.handle(EntryPanelActionSelected(first, translation, paste_selection_once=True))
+    assert not workflows.starts  # Route only exists in the scene.
+    module.handle(EntryPanelSlotSelected(first, 5))
+    module.handle(EntryPanelActionSelected(first, translation, paste_selection_once=True))
+    target = workflows.starts[-1][3]
+    assert target.prepared_direct_paste.selection == captured[0]
+    assert target.document == InputDocument("selected at open", "selection")
+    assert inputs.calls == len(captured) == 1
+    assert presenter.snapshots[-1] is None
+    assert presenter.focus_handoffs == [(first, target.selection_request.source.window)]
+    assert not presenter.popup_transitions
+
+    second = module.open().panel_id
+    complete_external_preparation(module, supervisor, commands)
+    module.handle(EntryPanelSlotSelected(second, 5))
+    module.handle(EntryPanelActionSelected(first, translation, paste_selection_once=True))
+    module.handle(EntryPanelSlotSelected(second, 1))
+    assert workflows.direct_requests == [True, False]
+    assert workflows.starts[-1][3].prepared_direct_paste is None
+    assert presenter.popup_transitions == [(second, "workflow-1")]
+
+
 def test_entry_panel_action_trace_links_panel_to_admitted_workflow(caplog) -> None:
     module, _coordinator, _presenter, supervisor, _workflows, _activator, _inputs, commands, _external = make_module()
     caplog.set_level(logging.INFO, logger="clipai.entry_input")
@@ -538,11 +593,12 @@ def test_handoff_registration_still_precedes_first_popup_projection() -> None:
         _press_type,
         *,
         result_route="popup",
+        direct=False,
         input_target=None,
         admission_origin="shortcut",
         before_first_projection=None,
     ):
-        del result_route, input_target, admission_origin
+        del result_route, direct, input_target, admission_origin
         before_first_projection("workflow-1")
         events.append("popup:first-projection")
         return ActionStartAdmission("accepted", workflow_id="workflow-1")

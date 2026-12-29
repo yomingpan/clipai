@@ -3806,6 +3806,7 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
     "direct", "notepad", "other_editor", "native_unconfirmed", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
     "paragraph", "internal_break",
     "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
+    "panel_once", "panel_switched", "panel_handoff_failed",
 ])
 def test_english_direct_shortcut_pipeline(monkeypatch, case):
     from types import SimpleNamespace
@@ -3813,7 +3814,7 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     from ClipAI.app.config_loader import load_config_bundle
     from ClipAI.core.commands import SetEnglishDirectPaste, WorkflowStepAccepted
     from ClipAI.core.models import (
-        LLMCompleted, LLMResult, SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource, DirectSelection,
+        DirectPastePreparation, LLMCompleted, LLMResult, SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource, DirectSelection,
     )
     from ClipAI.platform.hotkey import create_hotkey_dispatcher
     from ClipAI.services.execute_action import ActionExecutor
@@ -3822,7 +3823,8 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     from ClipAI.services.result_processor import ResultProcessor
 
     bundle = load_config_bundle()
-    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=case != "disabled")))
+    panel = case.startswith("panel_")
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=case != "disabled" and not panel)))
     notifier = Notifier()
     runtime, view, supervisor, outputs, _ = make_runtime(
         config_bundle=bundle, guidance_preferences=prefs, notifier=notifier,
@@ -3830,7 +3832,9 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     app = {"other_window": "Other", "notepad": "Notepad", "native_unconfirmed": "Notepad", "other_editor": "AnotherEditor"}.get(case, "WINWORD")
     if case in {"paragraph", "internal_break"}:
         app = "Notepad"
-    target = PasteTarget("hwnd:20", 20, app, "", 2)
+    if panel:
+        app = "Notepad"
+    target = PasteTarget("hwnd:20", 20, app, "", 2, external_focus_epoch=2)
     runtime.enqueue(ExternalForegroundChanged(target))
     source = SelectionSource(target.external_ref, "hwnd:21")
     phrase = "我同意。" if case == "risk" else "早安。"
@@ -3876,7 +3880,22 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         yield LLMCompleted(LLMResult(result, "fake", request.model, "length" if case == "truncated" else "stop"))
 
     monkeypatch.setattr(FakeProvider, "execute", complete)
-    if case == "menu":
+    if panel:
+        runtime.drain_commands()
+        module.start_action(
+            "translate_to_english", "short", direct=True, admission_origin="entry_panel",
+            input_target=InputTarget(
+                "external_text", InputDocument(phrase, "selection"),
+                SelectionCaptureRequest("capture", source), DirectPastePreparation(proof),
+            ),
+            before_first_projection=(lambda _workflow_id: case != "panel_handoff_failed"),
+        )
+        assert not prefs.english_direct_paste
+        module._read_direct_selection.assert_not_called()
+        runtime.enqueue(ExternalForegroundChanged(replace(
+            target, observation_sequence=3, external_focus_epoch=3 if case == "panel_switched" else 2,
+        )))
+    elif case == "menu":
         runtime.enqueue(StartAction("translate_to_english", "short"))
     elif case == "notepad":
         runtime._settle_editor_focus = lambda original, token: original == source and not token.is_cancelled
@@ -3932,12 +3951,13 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         return
     if case in {"long", "disabled", "menu"}:
         assert not view.attentions and view.snapshots[-1].content == "Good morning."
+        assert not view.snapshots[-1].output_preview_reason
         module._read_direct_selection.assert_not_called()
         assert paste.active is None
         return
-    if case in {"unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered", "internal_break"}:
+    if case in {"unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered", "internal_break", "panel_switched", "panel_handoff_failed"}:
         assert paste.active is None and "預覽" in view.attentions[-1].message
-        assert view.snapshots[-1].source_preview == view.attentions[-1].message
+        assert view.snapshots[-1].output_preview_reason == view.attentions[-1].message
         assert view.snapshots[-1].content.startswith("Good morning.")
         return
     assert not view.snapshots and paste.active.target.direct_selection == proof

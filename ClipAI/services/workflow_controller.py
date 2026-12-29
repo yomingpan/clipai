@@ -193,6 +193,7 @@ class WorkflowController:
                 show_guidance_hint=False,
                 result_completeness="none",
                 can_regenerate=True,
+                output_preview_reason="",
             )
             snapshot = self._snapshot
             token = self._active_token
@@ -407,7 +408,7 @@ class WorkflowController:
             if (self._snapshot.status is not SessionStatus.COMPLETED or index < 0
                     or self._snapshot.steps[index].step_id != step_id):
                 return False
-            self._snapshot = self._snapshot.evolve(source_preview=reason)
+            self._snapshot = self._snapshot.evolve(output_preview_reason=reason)
             snapshot = self._snapshot
         self._presenter.render(snapshot)
         return True
@@ -482,6 +483,7 @@ class WorkflowController:
                     content=step.result_text,
                     original_input=step.input_text,
                     source_preview=step.source_preview or self._snapshot.source_preview,
+                    output_preview_reason="",
                     error="",
                     displayed_step_index=index,
                     can_navigate_back=index > 0,

@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 import tkinter as tk
 
-from ClipAI.core.models import ManagedUpdatePresentation, PersonalStyleState, ProviderSettingsState, ShortcutGuideSnapshot
+from ClipAI.core.models import ManagedUpdatePresentation, PersonalStyleState, ProviderSettingsState, ShortcutGuideSnapshot, ShortcutOutputSettingsState
 from ClipAI.core.ports import NativeWindowSurface
 from ClipAI.core.voice import VoiceProjection
 from ClipAI.ui.about import AboutDialog
 from ClipAI.ui.personal_styles import PersonalStylesDialog
 from ClipAI.ui.provider_settings import ProviderSettingsDialog
 from ClipAI.ui.shortcut_guide import ShortcutGuideDialog
+from ClipAI.ui.shortcut_output_settings import ShortcutOutputSettingsDialog
 from ClipAI.ui.voice_setup import VoiceSetupDialog
 
 
@@ -30,6 +31,7 @@ class OwnedModalRegistry:
         self._provider_settings_dialog: ProviderSettingsDialog | None = None
         self._personal_styles_dialog: PersonalStylesDialog | None = None
         self._shortcut_guide_dialog: ShortcutGuideDialog | None = None
+        self._shortcut_output_dialog: ShortcutOutputSettingsDialog | None = None
         self._voice_setup_dialog: VoiceSetupDialog | None = None
         self._about_dialog: AboutDialog | None = None
 
@@ -37,6 +39,7 @@ class OwnedModalRegistry:
         return any(dialog is not None and dialog.is_open() for dialog in (
             self._provider_settings_dialog, self._personal_styles_dialog,
             self._shortcut_guide_dialog, self._voice_setup_dialog, self._about_dialog,
+            self._shortcut_output_dialog,
         ))
 
     def show_provider_settings(self, state: ProviderSettingsState) -> None:
@@ -84,6 +87,23 @@ class OwnedModalRegistry:
         if self._shortcut_guide_dialog is not None:
             self._shortcut_guide_dialog.close()
 
+    def show_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None:
+        if self._shortcut_output_dialog is None:
+            if self._native_window_surface is None:
+                return
+            self._shortcut_output_dialog = ShortcutOutputSettingsDialog(
+                self._root, self._command_sink, self._native_window_surface,
+            )
+        self._shortcut_output_dialog.show(state)
+
+    def set_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None:
+        if self._shortcut_output_dialog is not None:
+            self._shortcut_output_dialog.apply(state)
+
+    def close_shortcut_output_settings(self) -> None:
+        if self._shortcut_output_dialog is not None:
+            self._shortcut_output_dialog.close()
+
     def show_voice_setup(self) -> None:
         if self._voice_setup_dialog is None:
             self._voice_setup_dialog = VoiceSetupDialog(self._root, self._command_sink)
@@ -117,7 +137,7 @@ class OwnedModalRegistry:
             self._about_dialog = None
 
     def destroy(self) -> None:
-        for name in ("_provider_settings_dialog", "_personal_styles_dialog", "_shortcut_guide_dialog"):
+        for name in ("_provider_settings_dialog", "_personal_styles_dialog", "_shortcut_guide_dialog", "_shortcut_output_dialog"):
             dialog = getattr(self, name)
             if dialog is not None:
                 dialog.destroy()

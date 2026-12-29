@@ -49,6 +49,22 @@ def test_monitor_reports_initial_and_later_external_foreground_windows() -> None
     assert user32.unhooked == 99
 
 
+def test_external_focus_epoch_survives_duplicate_editor_observations_but_detects_a_return_visit():
+    user32 = User32()
+    targets = []
+    monitor = WindowsForegroundWindowMonitor(
+        targets.append, user32=user32, process_id=7,
+        callback_factory=lambda callback: callback,
+        read_target=lambda handle, _own_pid: None if handle == 99 else (42, "Notepad", f"Window {handle}"),
+    )
+    monitor.start()
+    for window in (99, 10, 20, 10):
+        user32.callback(None, EVENT_SYSTEM_FOREGROUND, window, 0, 0, 0, 0)
+    monitor.stop()
+    assert [target.observation_sequence for target in targets] == [1, 2, 3, 4]
+    assert [target.external_focus_epoch for target in targets] == [1, 1, 3, 4]
+
+
 def test_monitor_ignores_targets_rejected_by_platform_reader() -> None:
     user32 = User32()
     targets = []

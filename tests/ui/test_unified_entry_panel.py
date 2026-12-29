@@ -153,6 +153,49 @@ def test_panel_dialog_builds_and_closes_cleanly() -> None:
         assert card.cget("fg_color") == "#303030"
         assert card.cget("border_color") == ACTION_HOVER_COLOR
 
+        panel = EntryPanelCoordinator(load_config_bundle().entry_panel)
+        panel.open("panel-1")
+        write_scene = panel.select_digit("5").snapshot
+        for density in ("compact", "detailed"):
+            dialog.apply(replace(write_scene, density=density))
+            master.update_idletasks()
+            translation = dialog._option_buttons[0]
+            labels = {
+                child.cget("text"): child for child in translation.winfo_children()
+                if isinstance(child, ctk.CTkLabel)
+            }
+            assert labels["開啟預覽"].winfo_ismapped()
+            assert labels["開啟預覽"].grid_info()["row"] == labels["1  翻譯成英文"].grid_info()["row"]
+
+        more = next(
+            child for child in translation.winfo_children()
+            if isinstance(child, ctk.CTkButton) and child.cget("text") == "⋯"
+        )
+        assert int(tk.Misc.cget(more, "takefocus")) == 1
+        before = len(commands)
+        more.focus_set()
+        more.event_generate("<Return>")
+        master.update()
+        assert len(commands) == before
+        paste_option = dialog._window.focus_get()
+        assert paste_option.cget("text") == "這次貼回選文"
+        paste_option.event_generate("<Return>")
+        master.update()
+        assert commands[-1] == EntryPanelActionSelected(
+            "panel-1", EntryActionRef("translate_to_english", "short"), paste_selection_once=True,
+        )
+
+        recent_translation = panel.open("panel-1", recent=(EntryActionRef("translate_to_english", "short"),))
+        dialog.apply(recent_translation)
+        master.update_idletasks()
+        recent_tile = dialog._option_buttons[0]
+        route_label = next(
+            child for child in recent_tile.winfo_children()
+            if isinstance(child, ctk.CTkLabel) and child.cget("text") == "開啟預覽"
+        )
+        assert route_label.winfo_ismapped()
+        assert route_label.winfo_y() + route_label.winfo_height() <= recent_tile.winfo_height()
+
         root_snapshot = EntryPanelSnapshot(
             "panel-1",
             "root",

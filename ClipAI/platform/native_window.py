@@ -6,6 +6,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
+from ClipAI.core.models import ExternalWindowRef
 from ClipAI.platform.window_activation import activate_top_level_window
 from ClipAI.platform.win32_api import configure_win32_api
 
@@ -225,6 +226,26 @@ class WindowsNativeWindowSurface:
         except (AttributeError, OSError, TypeError, ValueError):
             return False
 
+    def handoff_foreground(self, toolkit_child_id: int, target: ExternalWindowRef) -> bool:
+        """Transfer focus once, while this exact ClipAI surface owns it."""
+        if not target.window_token.startswith("hwnd:"):
+            return False
+        try:
+            hwnd = int(target.window_token.removeprefix("hwnd:"), 16)
+            source = self._top_level(toolkit_child_id)
+            process = wintypes.DWORD()
+            if (
+                not self._user32.IsWindowVisible(hwnd)
+                or not self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process))
+                or process.value != target.process_id
+            ):
+                return False
+            return activate_top_level_window(
+                hwnd, user32=self._user32, kernel32=self._kernel32, expected_foreground=source,
+            )
+        except (AttributeError, OSError, TypeError, ValueError):
+            return False
+
     def set_ime_composition_font(
         self,
         toolkit_child_id: int,
@@ -309,6 +330,9 @@ class HeadlessNativeWindowSurface:
         return None
 
     def owns_foreground(self, toolkit_child_id: int) -> bool:
+        return False
+
+    def handoff_foreground(self, toolkit_child_id: int, target: ExternalWindowRef) -> bool:
         return False
 
     def set_ime_composition_font(

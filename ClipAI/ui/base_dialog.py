@@ -1905,6 +1905,8 @@ class BaseResultSurface:
             self._set_model(model.model)
             self._set_back_available(model.back)
             self._configure_action_contract(model.contract, model.input_source)
+        if (previous.output_preview_reason if previous else "") != model.output_preview_reason:
+            self._set_output_preview_reason(model.output_preview_reason)
         if previous is None or previous.enabled_actions != model.enabled_actions:
             self._set_available_actions(model.enabled_actions)
         if (previous.rewrite_copy_step if previous else None) != model.rewrite_copy_step:
@@ -1948,6 +1950,16 @@ class BaseResultSurface:
             wraplength=330,
         )
         self.title_label.pack(anchor="w")
+
+        self.output_preview_label = ctk.CTkLabel(
+            self.header,
+            text="",
+            anchor="w",
+            justify="left",
+            font=ctk.CTkFont(family=TC_FONT_FAMILY, size=POPUP_FONT_SIZES["interface"]),
+            text_color=POPUP_SOURCE_COLOR,
+            wraplength=300,
+        )
 
         self.window_actions = ctk.CTkFrame(self.header, fg_color=SURFACE_BG)
         self.window_actions.grid(row=0, column=1, sticky="ne")
@@ -2293,6 +2305,15 @@ class BaseResultSurface:
 
     def _set_source_preview(self, text: str) -> None:
         self.source_label.configure(text=ellipsize_source_preview(text))
+
+    def _set_output_preview_reason(self, text: str) -> None:
+        self.output_preview_label.configure(text=text)
+        if text:
+            self.output_preview_label.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 3))
+            self.source_label.grid_remove()
+        else:
+            self.output_preview_label.grid_remove()
+            self.source_label.grid()
 
     def _set_model(self, model: str) -> None:
         self.model_label.configure(text=f"model: {model}")

@@ -9,7 +9,7 @@ import uuid
 import customtkinter as ctk
 from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
 
-from ClipAI.core.models import PopupBounds
+from ClipAI.core.models import ExternalWindowRef, PopupBounds
 from ClipAI.core.ports import NativeWindowSurface
 from ClipAI.ui.dialog_lifecycle import DialogLifecycle
 from ClipAI.ui.popup_layout import popup_bounds_from_tk_geometry
@@ -267,6 +267,15 @@ class PrimarySurfaceHost:
             return False
         try:
             return native.owns_foreground(self._toolkit_child_id())
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            return False
+
+    def handoff_foreground(self, lease: PrimarySurfaceLease, target: ExternalWindowRef) -> bool:
+        native = self._native_window_surface
+        if native is None or not self.is_mounted(lease):
+            return False
+        try:
+            return native.handoff_foreground(self._toolkit_child_id(), target)
         except (AttributeError, TypeError, ValueError, tk.TclError):
             return False
 

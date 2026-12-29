@@ -19,9 +19,9 @@ from ClipAI.core.commands import (
     SetPopupOpacity,
     PopupOpacityPreferencesCompleted,
 )
-from ClipAI.core.models import EntryPanelDensity, InlineInputMode, SpeechSpeed, VoiceLanguagePreference
+from ClipAI.core.models import EntryPanelDensity, InlineInputMode, ShortcutOutputSettingsState, SpeechSpeed, VoiceLanguagePreference
 from ClipAI.core.ports import GuidancePreferencesPresenter, InlineInputModePresenter, OperationTracker, PopupOpacityPresenter, SpeechSpeedPresenter, UserNotifier
-from ClipAI.services.user_preferences import UserPreferencesCoordinator, UserPreferencesUpdate
+from ClipAI.services.user_preferences import SHORTCUT_OUTPUT_SAVE_ERROR, UserPreferencesCoordinator, UserPreferencesUpdate
 
 
 UserPreferencesRuntimeCommand: TypeAlias = (
@@ -54,7 +54,7 @@ class UserPreferencesRuntimeModule:
         popup_speed_presenter: SpeechSpeedPresenter | None = None,
         speech_speed_presenter: SpeechSpeedPresenter | None = None,
         inline_input_mode_presenter: InlineInputModePresenter | None = None,
-        present_direct_paste: Callable[[bool, bool], None] | None = None,
+        present_shortcut_output_settings: Callable[[ShortcutOutputSettingsState], None] | None = None,
         popup_opacity_presenters: tuple[PopupOpacityPresenter, ...] = (),
         operation_tracker: OperationTracker | None = None,
         notifier: UserNotifier | None = None,
@@ -66,7 +66,7 @@ class UserPreferencesRuntimeModule:
         self._popup_speed_presenter = popup_speed_presenter
         self._speech_speed_presenter = speech_speed_presenter
         self._inline_input_mode_presenter = inline_input_mode_presenter
-        self._present_direct_paste = present_direct_paste
+        self._present_shortcut_output_settings = present_shortcut_output_settings
         self._popup_opacity_presenters = popup_opacity_presenters
         self._operation_tracker = operation_tracker
         self._notifier = notifier
@@ -74,6 +74,12 @@ class UserPreferencesRuntimeModule:
     @property
     def english_direct_paste(self) -> bool:
         return self._user_preferences is not None and self._user_preferences.english_direct_paste
+
+    @property
+    def shortcut_output_settings(self) -> ShortcutOutputSettingsState:
+        if self._user_preferences is None:
+            return ShortcutOutputSettingsState(False)
+        return self._user_preferences.shortcut_output_settings
 
     def handle(self, command: UserPreferencesRuntimeCommand) -> bool | None:
         if isinstance(command, SetFirstUseHintsEnabled):
@@ -88,15 +94,19 @@ class UserPreferencesRuntimeModule:
             self._begin_preference("inline_input_mode", command.operation_id or uuid.uuid4().hex, inline_input_mode=command.mode)
         elif isinstance(command, SetEnglishDirectPaste) and self._user_preferences is not None:
             update = self._user_preferences.begin_english_direct_paste(command.enabled, command.operation_id)
+            if update.ignored and self._present_shortcut_output_settings is not None:
+                self._present_shortcut_output_settings(self.shortcut_output_settings)
             self._schedule_preference(
                 update, EnglishDirectPasteCompleted, "english-direct-paste",
-                "Could not save English Direct Paste. The previous setting is still active.",
+                SHORTCUT_OUTPUT_SAVE_ERROR,
             )
         elif isinstance(command, SetPopupOpacity):
             self._begin_popup_opacity(command)
         elif isinstance(command, (GuidancePreferencesCompleted, SpeechSpeedPreferencesCompleted, EntryPanelDensityPreferencesCompleted, InlineInputModePreferencesCompleted, EnglishDirectPasteCompleted, PopupOpacityPreferencesCompleted)):
             if self._user_preferences is not None:
-                self._project_preferences(self._user_preferences.complete(command.operation_id, command.error))
+                update = self._user_preferences.complete(command.operation_id, command.error)
+                message = (update.error or "已儲存") if isinstance(command, EnglishDirectPasteCompleted) else ""
+                self._project_preferences(update, shortcut_output_message=message)
 
     def _begin_popup_opacity(self, command: SetPopupOpacity) -> None:
         preferences = self._user_preferences
@@ -245,7 +255,7 @@ class UserPreferencesRuntimeModule:
         )
         return True
 
-    def _project_preferences(self, update: UserPreferencesUpdate) -> None:
+    def _project_preferences(self, update: UserPreferencesUpdate, *, shortcut_output_message: str = "") -> None:
         if update.ignored:
             return
         if self._guidance_preferences_presenter is not None:
@@ -256,8 +266,10 @@ class UserPreferencesRuntimeModule:
             self._speech_speed_presenter.set_speech_speed(update.speech_speed)
         if self._inline_input_mode_presenter is not None:
             self._inline_input_mode_presenter.set_inline_input_mode(update.inline_input_mode)
-        if self._present_direct_paste is not None:
-            self._present_direct_paste(update.english_direct_paste, update.preference_pending)
+        if self._present_shortcut_output_settings is not None:
+            self._present_shortcut_output_settings(ShortcutOutputSettingsState(
+                update.english_direct_paste, update.preference_pending, shortcut_output_message,
+            ))
         for presenter in self._popup_opacity_presenters:
             presenter.set_popup_opacity(update.popup_opacity)
         if update.error and self._notifier is not None:

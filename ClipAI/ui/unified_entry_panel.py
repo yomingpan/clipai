@@ -65,13 +65,17 @@ class EntryPanelIntentAdapter:
             self._selection_pending = False
         self._snapshot = snapshot
 
-    def select(self, option: EntryPanelOption, *, press: PressType = "short") -> None:
+    def select(
+        self, option: EntryPanelOption, *, press: PressType = "short",
+        paste_selection_once: bool = False,
+    ) -> None:
         snapshot = self._snapshot
         if (
             snapshot is None
             or not option.enabled
             or option.pending
             or self._selection_pending
+            or (paste_selection_once and not option.can_paste_selection_once)
         ):
             return
         action = (
@@ -82,7 +86,7 @@ class EntryPanelIntentAdapter:
         if action is not None:
             self._selection_pending = True
             self._command_sink(
-                EntryPanelActionSelected(snapshot.panel_id, action)
+                EntryPanelActionSelected(snapshot.panel_id, action, paste_selection_once)
             )
         elif option.slot is not None:
             self._command_sink(EntryPanelSlotSelected(snapshot.panel_id, option.slot))
@@ -602,6 +606,8 @@ class UnifiedEntryPanelDialog:
             "progress": 0,
             "started": False,
         }
+        output_menu = None
+        more_output = None
 
         def option_title(current: EntryPanelOption) -> str:
             return (
@@ -718,6 +724,52 @@ class UnifiedEntryPanelDialog:
             ),
         )
         interactive_widgets.append(long_hint_label)
+        if option.opens_preview:
+            preview_label = ctk.CTkLabel(
+                card,
+                text="開啟預覽",
+                text_color=MODEL_COLOR,
+                font=long_hint_label.cget("font"),
+                height=18,
+            )
+            if recent:
+                preview_label.place(x=12, y=61)
+            else:
+                preview_label.grid(row=0, column=1, padx=(4, 12), pady=7, sticky="ne")
+            interactive_widgets.append(preview_label)
+        if option.can_paste_selection_once and not recent:
+            output_menu = ctk.CTkFrame(card, fg_color=_CARD_HOVER_BACKGROUND)
+
+            def paste_once() -> None:
+                more_output.focus_set()
+                output_menu.grid_remove()
+                self._intent.select(latest_option, paste_selection_once=True)
+
+            paste_button = ctk.CTkButton(
+                output_menu, text="這次貼回選文", command=paste_once, anchor="w",
+            )
+            paste_button.pack(fill="x", padx=6, pady=(6, 0))
+            ctk.CTkLabel(output_menu, text="以譯文取代原先選取的文字").pack(padx=9, pady=(0, 4))
+
+            def toggle_output() -> None:
+                if not latest_option.enabled or latest_option.pending:
+                    return
+                if output_menu.winfo_manager():
+                    more_output.focus_set()
+                    output_menu.grid_remove()
+                else:
+                    self._cancel_key_hold()
+                    output_menu.grid(row=3, column=0, columnspan=3, padx=12, pady=(0, 7), sticky="e")
+                    paste_button.focus_set()
+
+            more_output = ctk.CTkButton(card, text="⋯", command=toggle_output, width=30, height=24)
+            more_output.grid(row=0, column=2, padx=(0, 9), pady=3, sticky="e")
+            for button in (more_output, paste_button):
+                tk.Misc.configure(button, takefocus=1)
+                tk.Misc.bind(button, "<space>", self._on_enter, add="+")
+                button.bind("<space>", self._on_enter, add="+")
+            tooltip = _Tooltip(more_output, "翻譯成英文的輸出選項", self._schedule_lifecycle)
+            more_output.bind("<Destroy>", tooltip._hide, add="+")
         tile_tooltip = None
         if recent:
             badge = ctk.CTkLabel(
@@ -844,6 +896,12 @@ class UnifiedEntryPanelDialog:
         def update(updated: EntryPanelOption) -> None:
             nonlocal latest_option, hovered, focused
             latest_option = updated
+            if more_output is not None:
+                available = updated.enabled and not updated.pending
+                more_output.configure(state="normal" if available else "disabled")
+                tk.Misc.configure(more_output, takefocus=int(available))
+                if not available:
+                    output_menu.grid_remove()
             if recent:
                 tile_tooltip.set_text(recent_tile_tooltip(updated))
                 badge.configure(
@@ -883,7 +941,7 @@ class UnifiedEntryPanelDialog:
             else:
                 detail_label.grid_forget()
             if updated.long_action is not None and updated.long_label:
-                if snapshot.density == "compact":
+                if snapshot.density == "compact" and not updated.opens_preview:
                     long_hint_label.configure(
                         text=f"{updated.long_label}  ›",
                         text_color=MODEL_COLOR,
@@ -1155,6 +1213,8 @@ def _body_render_key(snapshot: EntryPanelSnapshot) -> tuple[object, ...]:
                 option.long_action,
                 option.long_label,
                 option.category_id,
+                option.opens_preview,
+                option.can_paste_selection_once,
             )
             for option in snapshot.options
         ),

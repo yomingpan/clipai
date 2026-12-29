@@ -258,5 +258,5 @@ def test_english_direct_paste_persistence_requires_boolean_opt_in(tmp_path):
     assert not store.load().english_direct_paste
     coordinator = UserPreferencesCoordinator(MemoryStore(fail=True))
     update = coordinator.begin_english_direct_paste(True, "fail")
-    assert "English Direct Paste" in coordinator.execute(update.work)
+    assert "無法儲存快捷鍵輸出設定" in coordinator.execute(update.work)
     assert not coordinator.english_direct_paste

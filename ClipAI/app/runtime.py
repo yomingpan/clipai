@@ -29,6 +29,7 @@ from ClipAI.app.runtime_personal_styles import PersonalStyleRuntimeCommand, Pers
 from ClipAI.app.runtime_shortcut_guide import ShortcutGuideRuntimeCommand, ShortcutGuideRuntimeModule
 from ClipAI.app.runtime_action_feedback import ActionFeedbackRuntimeCommand, ActionFeedbackRuntimeModule
 from ClipAI.core.commands import EnglishDirectPasteCompleted, SetEnglishDirectPaste, PopupOpacityPreferencesCompleted, SetPopupOpacity
+from ClipAI.core.commands import CloseShortcutOutputSettings, OpenShortcutOutputSettings
 from ClipAI.app.runtime_user_preferences import UserPreferencesRuntimeCommand, UserPreferencesRuntimeModule
 from ClipAI.app.runtime_action_language import ActionLanguageRuntimeCommand, ActionLanguageRuntimeModule
 from ClipAI.app.runtime_managed_update import ManagedUpdateRuntimeCommand, ManagedUpdateRuntimeModule
@@ -397,6 +398,11 @@ class AppRuntime:
         elif isinstance(command, CloseProviderSettings):
             self._user_control.release(ControlSurfaceRef("provider-settings", "provider_settings"))
             self._provider_configuration_module.handle(command)
+        elif isinstance(command, OpenShortcutOutputSettings):
+            self._view.show_shortcut_output_settings(self._user_preferences_module.shortcut_output_settings)
+        elif isinstance(command, CloseShortcutOutputSettings):
+            self._user_control.release(ControlSurfaceRef("shortcut-output-settings", "shortcut_output_settings"))
+            self._view.close_shortcut_output_settings()
         elif isinstance(command, OpenPersonalStyles):
             self._user_control.focus(ControlSurfaceRef("personal-styles", "personal_styles"))
             if self._personal_styles_module is not None:

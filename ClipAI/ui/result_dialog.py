@@ -12,7 +12,7 @@ import webbrowser
 
 import customtkinter as ctk
 
-from ClipAI.core.models import PopupOpacityState, SpeechSpeed, SpeechSpeedState, SpeechTarget
+from ClipAI.core.models import ExternalWindowRef, PopupOpacityState, ShortcutOutputSettingsState, SpeechSpeed, SpeechSpeedState, SpeechTarget
 from ClipAI.core.commands import ConfirmInlineDictation, CopyInlineDictation, ExpireInputRecovery, UseWorkflowClipboard, ArchiveResult, CloseSession, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, UpdateVoiceDraft, WorkflowAttentionCompleted
 from ClipAI.core.models import ActiveWorkflowContext, EntryPanelSnapshot, FeedbackOutcome, InlineInputMode, ManagedUpdatePresentation, OutputOperationResult, PasteOutcome, PasteTarget, PersonalStyleState, PopupBounds, ProviderSettingsState, ShortcutGuideSnapshot, WorkflowAttention
 from ClipAI.core.ports import DisplayMetricsReader, KeyboardStateReader, NativeWindowSurface, PointerPressReader, RuntimeActivityReader
@@ -463,8 +463,28 @@ class ResultDialogPresenter:
         if primary_entry is not None and dialog.presents(panel_id):
             primary_entry.workflow_id = workflow_id
 
+    def handoff_entry_panel_focus(self, panel_id: str, target: ExternalWindowRef) -> bool:
+        entry = self._primary_entry_surface
+        if entry is None or not entry.dialog.presents(panel_id):
+            return False
+        if not entry.host.handoff_foreground(entry.panel_lease, target):
+            return False
+        self.present_entry_panel(None)
+        return True
+
     def show_provider_settings(self, state: ProviderSettingsState) -> None:
         self._modals.show_provider_settings(state)
+
+    def show_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None:
+        self._hold_focus_for_owned_surface()
+        self._modals.show_shortcut_output_settings(state)
+
+    def set_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None:
+        self._modals.set_shortcut_output_settings(state)
+
+    def close_shortcut_output_settings(self) -> None:
+        self._modals.close_shortcut_output_settings()
+        self._restore_focus_after_owned_surface()
 
     def set_provider_settings(self, state: ProviderSettingsState) -> None:
         self._modals.set_provider_settings(state)

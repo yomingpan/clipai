@@ -46,6 +46,7 @@ def activate_top_level_window(
     *,
     user32: Any,
     kernel32: Any,
+    expected_foreground: int | None = None,
 ) -> bool:
     """Activate one exact top-level HWND through the caller's input queue."""
 
@@ -53,9 +54,12 @@ def activate_top_level_window(
 
     current_thread = 0
     attached_threads: list[int] = []
-    previous_lock_timeout = _suspend_foreground_lock_timeout(user32)
+    previous_lock_timeout = None
     try:
         foreground = int(user32.GetForegroundWindow())
+        if expected_foreground is not None and foreground != expected_foreground:
+            return False
+        previous_lock_timeout = _suspend_foreground_lock_timeout(user32)
         current_thread = int(kernel32.GetCurrentThreadId())
         related_threads: list[int] = []
         for handle in (foreground, window_handle):
@@ -71,7 +75,11 @@ def activate_top_level_window(
         for thread_id in related_threads:
             if user32.AttachThreadInput(current_thread, thread_id, True):
                 attached_threads.append(thread_id)
+        if expected_foreground is not None and int(user32.GetForegroundWindow()) != expected_foreground:
+            return False
         user32.BringWindowToTop(window_handle)
+        if expected_foreground is not None and int(user32.GetForegroundWindow()) not in (expected_foreground, window_handle):
+            return False
         user32.SetForegroundWindow(window_handle)
         user32.SetActiveWindow(window_handle)
         return int(user32.GetForegroundWindow()) == window_handle

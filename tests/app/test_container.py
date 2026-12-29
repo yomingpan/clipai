@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,10 @@ from ClipAI.platform.browser_speech import WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 
 @pytest.fixture
 def stub_desktop_view(monkeypatch) -> None:
-    monkeypatch.setattr(container, "ResultDialogPresenter", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        container, "ResultDialogPresenter",
+        lambda **_kwargs: SimpleNamespace(set_shortcut_output_settings=lambda _state: None),
+    )
 
 
 @pytest.mark.parametrize("enabled,voice,available", [

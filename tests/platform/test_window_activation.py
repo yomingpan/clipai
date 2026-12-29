@@ -69,6 +69,25 @@ def test_activation_fails_closed_when_native_calls_are_unavailable() -> None:
     )
 
 
+def test_guarded_handoff_does_not_take_foreground_from_an_unrelated_window() -> None:
+    user32 = User32()
+    assert not activate_top_level_window(42, user32=user32, kernel32=Kernel32(), expected_foreground=20)
+    assert not user32.attached and not user32.brought_to_top
+    assert user32.foreground == 30
+
+    def focus_changes_while_attaching(current, related, attached):
+        user32.attached.append((current, related, attached))
+        if attached:
+            user32.foreground = 99
+        return True
+
+    user32.AttachThreadInput = focus_changes_while_attaching
+    assert not activate_top_level_window(42, user32=user32, kernel32=Kernel32(), expected_foreground=30)
+    assert not user32.brought_to_top
+    assert user32.attached[-2:] == [(1, 3, False), (1, 2, False)]
+    assert user32.foreground == 99
+
+
 def test_activation_temporarily_suspends_and_restores_foreground_lock() -> None:
     user32 = User32()
     user32.lock_timeout = 200_000

@@ -146,21 +146,31 @@ def test_withdrawn_owned_dialog_stops_blocking_refill():
 
 
 def test_english_direct_fallback_shows_full_reason_without_changing_result():
-    from ClipAI.core.models import WorkflowAttention
-    from ClipAI.services.english_direct_paste import UNVERIFIED
+    from ClipAI.services.english_direct_paste import WINDOW_CHANGED
 
     presenter = make_presenter(standby=False)
     try:
         snapshot = replace(
             fixture_snapshot("word-preview"), action_id="translate_to_english", content="Good morning.",
-            source_preview=UNVERIFIED, result_completeness="complete",
+            title="翻譯成英文", source_preview="Selection: 早安。",
+            output_preview_reason=WINDOW_CHANGED, result_completeness="complete",
         )
         presenter.render(snapshot)
-        presenter.present_workflow_attention(WorkflowAttention("warning", snapshot.session_id, UNVERIFIED))
         presenter._drain_updates()
-        presenter._root.update_idletasks()
+        presenter._root.update()
         surface = presenter._views[snapshot.session_id].surface
-        assert surface.source_label.cget("text") == UNVERIFIED
+        reason = surface.output_preview_label
+        assert reason.cget("text") == "原視窗已切換，未貼回。以下是譯文預覽。"
+        assert reason.winfo_ismapped()
+        assert surface.title_label.winfo_rooty() < reason.winfo_rooty() < surface.content_text.winfo_rooty()
+        assert not surface.source_label.winfo_ismapped()
+        assert surface.semantic_content() == snapshot.content
+
+        presenter.render(snapshot.evolve(output_preview_reason=""))
+        presenter._drain_updates()
+        presenter._root.update()
+        assert not reason.winfo_ismapped()
+        assert surface.source_label.winfo_ismapped()
         assert surface.semantic_content() == snapshot.content
     finally:
         presenter.stop()

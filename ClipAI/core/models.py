@@ -86,7 +86,7 @@ PreparedInputUnavailableReason = Literal[
 ]
 SettingsOperationState = Literal["idle", "pending", "succeeded", "failed"]
 ProviderSettingsOperationKind = Literal["save", "refresh"]
-ControlSurfaceKind = Literal["workflow", "provider_settings", "shortcut_guide", "personal_styles"]
+ControlSurfaceKind = Literal["workflow", "provider_settings", "shortcut_guide", "personal_styles", "shortcut_output_settings"]
 InterruptibleOperationKind = Literal[
     "workflow",
     "speech",
@@ -139,6 +139,8 @@ class EntryPanelOption:
     long_action: EntryActionRef | None = None
     long_label: str = ""
     command: Literal["open_contextual_question"] | None = None
+    opens_preview: bool = False
+    can_paste_selection_once: bool = False
 
 
 @dataclass(frozen=True)
@@ -605,6 +607,7 @@ class InputTarget:
     kind: Literal["external_text", "workflow_result"]
     document: InputDocument | None = None
     selection_request: SelectionCaptureRequest | None = None
+    prepared_direct_paste: DirectPastePreparation | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -746,6 +749,7 @@ class PreparedInput:
     selection_outcome: SelectionCaptureOutcome | None = None
     clipboard_override: bool = False
     voice_document: InputDocument | None = field(default=None, repr=False)
+    direct_paste: DirectPastePreparation | None = field(default=None, repr=False)
 
     def use_clipboard(self) -> PreparedInput:
         """Explicit source choice; never performs a live clipboard read."""
@@ -1062,6 +1066,7 @@ class PasteTarget:
     window_title: str
     observation_sequence: int
     direct_selection: DirectSelection | None = field(default=None, repr=False)
+    external_focus_epoch: int = 0
 
     @property
     def external_ref(self) -> ExternalWindowRef:
@@ -1070,6 +1075,21 @@ class PasteTarget:
             self.process_id,
             self.observation_sequence,
         )
+
+
+@dataclass(frozen=True)
+class DirectPastePreparation:
+    """Proof or a refusal captured at the same time as external Panel input."""
+
+    selection: DirectSelection | None = field(default=None, repr=False)
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class ShortcutOutputSettingsState:
+    paste_selection: bool
+    pending: bool = False
+    message: str = ""
 
 
 @dataclass(frozen=True)

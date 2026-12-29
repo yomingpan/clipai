@@ -376,6 +376,8 @@ class EntryPanelCoordinator:
             disabled_reason=reason,
             long_action=candidate.long_action,
             long_label=candidate.long_label,
+            opens_preview=candidate.action.action_id == "translate_to_english",
+            can_paste_selection_once=candidate.action == EntryActionRef("translate_to_english", "short"),
         )
 
     def _project_option_lifecycle(

@@ -6,7 +6,11 @@ import threading
 from typing import Literal
 
 from ClipAI.core.models import POPUP_OPACITY_PRESETS, EntryPanelDensity, GuidancePreferences, InlineInputMode, InlineInputModeState, PopupOpacityState, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
+from ClipAI.core.models import ShortcutOutputSettingsState
 from ClipAI.core.ports import UserPreferencesStore
+
+
+SHORTCUT_OUTPUT_SAVE_ERROR = "無法儲存快捷鍵輸出設定，仍會使用上一次儲存的選項。"
 
 logger = logging.getLogger("clipai.user_preferences")
 
@@ -173,6 +177,11 @@ class UserPreferencesCoordinator:
         with self._lock:
             return self._preferences.english_direct_paste
 
+    @property
+    def shortcut_output_settings(self) -> ShortcutOutputSettingsState:
+        with self._lock:
+            return ShortcutOutputSettingsState(self._preferences.english_direct_paste, self._pending is not None)
+
     def begin_english_direct_paste(self, enabled: bool, operation_id: str) -> UserPreferencesUpdate:
         with self._lock:
             if type(enabled) is not bool or enabled == self._preferences.english_direct_paste:
@@ -229,7 +238,7 @@ class UserPreferencesCoordinator:
             if work.kind == "set_speech_speed":
                 return "Could not save speech speed. The previous speed remains active."
             if work.kind == "english_direct_paste":
-                return "Could not save English Direct Paste. The previous setting is still active."
+                return SHORTCUT_OUTPUT_SAVE_ERROR
             if work.kind == "set_popup_opacity":
                 return "Could not save Popup Opacity. The previous setting is still active."
             if work.kind == "set_inline_input_mode":

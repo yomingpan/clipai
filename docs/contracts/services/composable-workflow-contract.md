@@ -92,12 +92,23 @@ listener。
 
 ### English Direct Paste (Beta) — Windows pilot
 
-Only the short physical `translate_to_english` binding on `ctrl+alt+2` may
-request this mode. Shortcut composition, long press, menu/Entry Panel,
-follow-up, retry and speech do not inherit the request. The tray preference
-defaults off. Schema 10 stores only explicit boolean true. Capture the saved
-preference once at shortcut admission. An unchecked preference preserves the
-usual popup route.
+The short physical `translate_to_english` binding on `ctrl+alt+2` requests
+this mode when the saved choice is Paste Selection. The tray opens Shortcut
+Output Settings. The preference defaults to Preview and schema 10 stores only
+explicit boolean true. Capture the saved preference once at shortcut admission.
+Shortcut composition, long press, regular Panel selection, follow-up, retry
+and speech do not inherit the request.
+
+The English translation row in the Writing scene offers one explicit
+Paste Selection Once intent through its overflow control. That intent uses
+the Panel's frozen input and read-only editor proof from preparation. After
+Workflow admission, the Panel may hand focus to the original editor once
+while its exact surface still holds the foreground. Successful handoff
+dismisses the Panel before the provider runs. Failed handoff uses the normal
+result Popup. The paste adapter still revalidates the original
+editor and selection immediately before dispatch. Re-observing the same
+external window after dismissing the Panel is allowed. Visiting another
+external window changes its observation epoch and prevents dispatch.
 
 For Word only, the reviewed vocabulary is exactly **早安。 → Good morning.**, **晚安。 →
 Good night.**, **謝謝你。 → Thank you.** and **明天見。 → See you tomorrow.**
@@ -117,8 +128,11 @@ restricted documents, revisions, fields, tables, form controls and links.
 Only a complete accepted step with matching identity may consume the intent
 once. For eligible operations the existing tray icon reflects provider activity.
 Direct paste starts and normal dispatches do not raise system notifications.
+Shortcut Output Settings displays the saved short-press route, pending state
+and save outcome. The Action Panel and Recent entries for English translation
+display their preview route before activation.
 When the operation is ineligible,
-retain the canonical result and show the specific reason in the popup header
+retain the canonical result and show the specific reason below the Action title
 and the existing workflow attention surface. Cancellation or unusable output
 must not initiate paste.
 

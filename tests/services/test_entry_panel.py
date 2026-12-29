@@ -83,6 +83,10 @@ def test_categories_show_every_action_with_stable_flagship_slots(slot, category,
     assert scene.category_id == category
     assert tuple(option.slot for option in scene.options) == (1, 2, 3, 4) + (None,) * (count - 4)
     assert scene.options[0].action.action_id == first
+    assert all(
+        option.opens_preview == (option.action.action_id == "translate_to_english")
+        for option in scene.options
+    )
     assert scene.options[4].action.action_id == fifth
     assert action_decision.action == EntryActionRef(first, "short")
     assert action_decision.snapshot == scene

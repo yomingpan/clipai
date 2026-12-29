@@ -15,6 +15,8 @@ from ClipAI.core.models import (
     ActionAdmissionOrigin,
     ActionStartAdmission,
     ActiveWorkflowContext,
+    DirectPastePreparation,
+    DirectSelection,
     EntryActionRef,
     EntryInputPreparationId,
     EntryInputSourcePreview,
@@ -29,11 +31,13 @@ from ClipAI.core.models import (
     PreparedInput,
     PressType,
     ResultRoute,
+    SelectionSource,
 )
 from ClipAI.core.ports import EntryPanelPresenter, ExternalWindowActivator
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.entry_panel import EntryPanelCoordinator
+from ClipAI.services.english_direct_paste import prepare_direct_paste
 from ClipAI.services.entry_input_preview import build_entry_input_preview, allows_entry_panel_clipboard_fallback, resolve_entry_action_input
 from ClipAI.services.input_resolver import InputResolver
 from ClipAI.services.input_target_resolver import InputTargetResolver
@@ -53,9 +57,10 @@ class WorkflowActionAdmitter(Protocol):
         press_type: PressType,
         *,
         result_route: ResultRoute | None = None,
+        direct: bool = False,
         input_target: InputTarget | None = None,
         admission_origin: ActionAdmissionOrigin = "shortcut",
-        before_first_projection: Callable[[str], None] | None = None,
+        before_first_projection: Callable[[str], bool | None] | None = None,
     ) -> ActionStartAdmission: ...
 
     def entry_panel_action_block_reason(self, action: EntryActionRef) -> str: ...
@@ -102,6 +107,7 @@ class EntryPanelRuntimeModule:
         presenter: EntryPanelPresenter,
         recent_actions: RecentActionHistory | None = None,
         consume_numeric_hint: Callable[[], bool] = lambda: False,
+        read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None = None,
     ) -> None:
         self._coordinator = coordinator
         self._actions = actions
@@ -115,6 +121,7 @@ class EntryPanelRuntimeModule:
         self._presenter = presenter
         self._recent_actions = recent_actions
         self._consume_numeric_hint = consume_numeric_hint
+        self._read_direct_selection = read_direct_selection
         self._input_targets = InputTargetResolver()
         self._source: EntryPanelSource | None = None
         self._task_id: str | None = None
@@ -249,7 +256,7 @@ class EntryPanelRuntimeModule:
             if isinstance(command, CloseEntryPanel):
                 self.close(command.panel_id)
             elif isinstance(command, EntryPanelActionSelected):
-                self.select_action(command.action)
+                self.select_action(command.action, paste_selection_once=command.paste_selection_once)
             elif isinstance(command, EntryPanelSlotSelected):
                 decision = self._coordinator.select_digit(str(command.slot))
                 self._presenter.present_entry_panel(decision.snapshot)
@@ -339,11 +346,20 @@ class EntryPanelRuntimeModule:
         else:
             self._presenter.present_entry_panel(self._coordinator.show_error(admission.message))
 
-    def select_action(self, action: EntryActionRef) -> None:
+    def select_action(self, action: EntryActionRef, *, paste_selection_once: bool = False) -> None:
         current = self._coordinator.snapshot
         if current is None:
             return
         if current.status == "preparing" or self._prepared_input is None:
+            return
+        if paste_selection_once and (
+            current.page != "scene"
+            or not any(
+                option.action == action and option.can_paste_selection_once
+                and option.enabled and not option.pending
+                for option in current.options
+            )
+        ):
             return
         reason = self._workflows.entry_panel_action_block_reason(action)
         if reason:
@@ -370,17 +386,33 @@ class EntryPanelRuntimeModule:
             if document.source == "workflow_result"
             else "external_text"
         )
+        target = InputTarget(target_kind, document)
+        if paste_selection_once:
+            target = replace(
+                target,
+                selection_request=self._source.selection_request if self._source is not None else None,
+                prepared_direct_paste=(
+                    self._prepared_input.direct_paste
+                    if document.source == "selection" and self._prepared_input.direct_paste is not None
+                    else DirectPastePreparation()
+                ),
+            )
 
-        def register_handoff(workflow_id: str) -> None:
+        def register_handoff(workflow_id: str) -> bool | None:
+            proof = target.prepared_direct_paste.selection if target.prepared_direct_paste is not None else None
+            if proof is not None and self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
+                return True
             self._presenter.transition_entry_panel_to_popup(
                 current.panel_id,
                 workflow_id,
             )
+            return False if proof is not None else None
 
         admission = self._workflows.start_action(
             action.action_id,
             action.press_type,
-            input_target=InputTarget(target_kind, document),
+            input_target=target,
+            direct=paste_selection_once,
             admission_origin="entry_panel",
             before_first_projection=register_handoff,
         )
@@ -617,6 +649,12 @@ class EntryPanelRuntimeModule:
                     round((time.monotonic() - confirmation_started_at) * 1000),
                 )
                 if confirmation.activated:
+                    reader = self._read_direct_selection
+                    if (
+                        reader is not None and request is not None and request.source is not None
+                        and prepared.selection_document is not None and not cancellation.is_cancelled
+                    ):
+                        prepared = replace(prepared, direct_paste=prepare_direct_paste(request.source, reader))
                     self._enqueue(EntryPanelInputPreparationCompleted(
                         panel_id,
                         preparation_id,

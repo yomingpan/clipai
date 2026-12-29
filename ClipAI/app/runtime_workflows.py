@@ -477,7 +477,7 @@ class WorkflowRuntimeModule:
         direct: bool = False,
         input_target: InputTarget | None = None,
         admission_origin: ActionAdmissionOrigin = "shortcut",
-        before_first_projection: Callable[[str], None] | None = None,
+        before_first_projection: Callable[[str], bool | None] | None = None,
     ) -> ActionStartAdmission:
         """Admit an Action, invoking the hook before any visible projection."""
         try:
@@ -518,14 +518,15 @@ class WorkflowRuntimeModule:
         if target.document is None and action.input_mode == "selection_or_clipboard" and self._input_resolver is not None:
             target = replace(target, selection_request=self._input_resolver.begin_selection())
         projection_prepared = False
+        focus_handoff_failed = False
 
         def prepare_first_projection(workflow_id: str) -> None:
-            nonlocal projection_prepared
+            nonlocal projection_prepared, focus_handoff_failed
             if projection_prepared:
                 return
             projection_prepared = True
             if before_first_projection is not None:
-                before_first_projection(workflow_id)
+                focus_handoff_failed = before_first_projection(workflow_id) is False
 
         document = target.document
         contextual = target.kind == "workflow_result" and document is not None
@@ -628,6 +629,8 @@ class WorkflowRuntimeModule:
             )
             if controller.snapshot.pinned or contextual:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "目前使用既有 Pop-up，已保留預覽。")
+            elif focus_handoff_failed:
+                intent = EnglishPasteIntent(invocation.invocation_id, None, "無法將焦點交回原欄位，已改為預覽。")
             if target.document is None:
                 captured = intent.captured_native_input()
                 if captured is not None:

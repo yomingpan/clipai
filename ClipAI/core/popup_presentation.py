@@ -71,6 +71,7 @@ class PopupPresentationModel:
     clipboard_choice_available: bool = False
     audio: PopupAudioModel | None = None
     rewrite_copy_step: str | None = None
+    output_preview_reason: str = ""
 
 
 def project_popup_presentation(
@@ -114,6 +115,7 @@ def project_popup_presentation(
         title=snapshot.title,
         model=snapshot.model,
         source_preview=_source_preview(snapshot),
+        output_preview_reason=snapshot.output_preview_reason,
         pinned=snapshot.pinned,
         back=snapshot.can_navigate_back,
         contract=snapshot.action_feedback_contract,

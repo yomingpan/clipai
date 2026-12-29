@@ -40,6 +40,8 @@ class WindowsForegroundWindowMonitor:
         self._hook: Any | None = None
         self._callback_ref: Any | None = None
         self._sequence = 0
+        self._external_focus_epoch = 0
+        self._external_identity: tuple[int, int, str, str] | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -108,12 +110,18 @@ class WindowsForegroundWindowMonitor:
         with self._lock:
             self._sequence += 1
             sequence = self._sequence
+            identity = (handle, process_id, application_name, window_title)
+            if identity != self._external_identity:
+                self._external_identity = identity
+                self._external_focus_epoch = sequence
+            epoch = self._external_focus_epoch
         target = PasteTarget(
             window_token=f"hwnd:{handle:x}",
             process_id=process_id,
             application_name=application_name,
             window_title=window_title,
             observation_sequence=sequence,
+            external_focus_epoch=epoch,
         )
         self._callback(target)
         return target
