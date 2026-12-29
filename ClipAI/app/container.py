@@ -277,6 +277,7 @@ def build_runtime(
         return native_edit.capture(source)
 
     paste_operations = PasteOperationCoordinator(
+        direct_target_is_current=lambda target: foreground_monitor.is_same_external_visit(target),
         native_edit_dispatch=native_edit.dispatch,
         word_dispatch=word.dispatch if VERIFIED_WORD_BUILDS else None,
         clipboard_transactions=clipboard_transactions,
@@ -468,7 +469,8 @@ def build_runtime(
             workflows=workflow_module,
             workflow_context_reader=view.workflow_context,
             external_source_reader=capture_entry_panel_source,
-            external_window_activator=SystemExternalWindowActivator(),
+            # Entry input preparation observes the original foreground; it cannot bring it back.
+            external_window_activator=SystemExternalWindowActivator(activate_target=lambda _target: False),
             input_resolver=input_resolver,
             supervisor=supervisor,
             enqueue=enqueue,
@@ -476,7 +478,7 @@ def build_runtime(
             recent_actions=recent_actions,
             consume_numeric_hint=user_preferences_module.consume_entry_numeric_hint,
             read_direct_selection=read_direct_selection,
-            read_current_paste_target=lambda: result_output_module.current_paste_target,
+            read_current_paste_target=lambda: foreground_monitor.latest_external_target,
         )
         if bundle.app.entry_panel_enabled
         else None

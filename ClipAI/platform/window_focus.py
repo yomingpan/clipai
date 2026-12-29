@@ -42,6 +42,7 @@ class WindowsForegroundWindowMonitor:
         self._sequence = 0
         self._external_focus_epoch = 0
         self._external_identity: tuple[int, int, str, str] | None = None
+        self._latest_external_target: PasteTarget | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -62,6 +63,19 @@ class WindowsForegroundWindowMonitor:
             raise OSError("Could not monitor the Windows foreground window.")
         self._hook = hook
         self.capture_foreground_target()
+
+    @property
+    def latest_external_target(self) -> PasteTarget | None:
+        with self._lock:
+            return self._latest_external_target
+
+    def is_same_external_visit(self, expected: PasteTarget) -> bool:
+        current = self.latest_external_target
+        return bool(
+            current and expected.external_focus_epoch
+            and current.external_focus_epoch == expected.external_focus_epoch
+            and current.window_token == expected.window_token and current.process_id == expected.process_id
+        )
 
     def capture_foreground_target(self) -> PasteTarget | None:
         """Capture the external foreground target at an explicit user intent."""
@@ -114,15 +128,15 @@ class WindowsForegroundWindowMonitor:
             if identity != self._external_identity:
                 self._external_identity = identity
                 self._external_focus_epoch = sequence
-            epoch = self._external_focus_epoch
-        target = PasteTarget(
-            window_token=f"hwnd:{handle:x}",
-            process_id=process_id,
-            application_name=application_name,
-            window_title=window_title,
-            observation_sequence=sequence,
-            external_focus_epoch=epoch,
-        )
+            target = PasteTarget(
+                window_token=f"hwnd:{handle:x}",
+                process_id=process_id,
+                application_name=application_name,
+                window_title=window_title,
+                observation_sequence=sequence,
+                external_focus_epoch=self._external_focus_epoch,
+            )
+            self._latest_external_target = target
         self._callback(target)
         return target
 

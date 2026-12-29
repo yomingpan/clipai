@@ -10,6 +10,7 @@ from typing import cast
 
 from ClipAI.core.models import ExternalWindowRef, SelectionCaptureOutcome, SelectionSource
 from ClipAI.platform.selection_uia import capture_windows_source
+from ClipAI.platform.sensitive_control import is_sensitive_control_label
 from ClipAI.platform.selection_copy_profiles import (
     AccessibleControlIdentity,
     FocusRepairPlan,
@@ -165,6 +166,14 @@ def read_selection(source: SelectionSource) -> NativeSelectionResult:
         if path is None:
             return _unknown("uia_source_mismatch")
 
+        if any(
+            node.Current.IsPassword
+            or is_sensitive_control_label(str(getattr(node.Current, "Name", "")))
+            or is_sensitive_control_label(str(getattr(node.Current, "AutomationId", "")))
+            for node in path
+        ):
+            return _unknown("uia_protected_or_unavailable", reusable=False)
+
         focus_restored = False
         process_name = executable_path = ""
         try:
@@ -192,7 +201,9 @@ def read_selection(source: SelectionSource) -> NativeSelectionResult:
 
         outcome = _unknown("uia_unsupported")
         for element in path:
-            if element.Current.IsPassword:
+            if (element.Current.IsPassword
+                    or is_sensitive_control_label(str(getattr(element.Current, "Name", "")))
+                    or is_sensitive_control_label(str(getattr(element.Current, "AutomationId", "")))):
                 return _unknown("uia_protected_or_unavailable")
             if not bool(element.GetCurrentPropertyValue(AutomationElement.IsTextPatternAvailableProperty)):
                 continue

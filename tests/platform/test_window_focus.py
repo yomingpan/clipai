@@ -63,6 +63,9 @@ def test_external_focus_epoch_survives_duplicate_editor_observations_but_detects
     monitor.stop()
     assert [target.observation_sequence for target in targets] == [1, 2, 3, 4]
     assert [target.external_focus_epoch for target in targets] == [1, 1, 3, 4]
+    assert monitor.latest_external_target == targets[-1]
+    assert not monitor.is_same_external_visit(targets[0])
+    assert monitor.is_same_external_visit(targets[-1])
 
 
 def test_monitor_ignores_targets_rejected_by_platform_reader() -> None:

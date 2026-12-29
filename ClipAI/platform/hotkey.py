@@ -910,7 +910,7 @@ def register_hotkeys_with_long_press(
         if isinstance(event, ShortcutPressEnded) and event.shortcut_id == "translate_to_english":
             event_filter.translation_source = None
         if (isinstance(event, ShortcutPressInvoked) and event.shortcut_id == "translate_to_english"
-                and event.press_type == "short" and event_filter.translation_source is not None):
+                and event_filter.translation_source is not None):
             event = replace(event, editor_source=event_filter.translation_source)
             event_filter.translation_source = None
         on_event(event)

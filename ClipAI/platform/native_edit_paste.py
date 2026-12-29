@@ -10,6 +10,7 @@ from ClipAI.core.models import DirectSelection, PasteDispatchReceipt, SelectionS
 from ClipAI.core.state import CancellationToken
 from ClipAI.platform.keyboard_state import windows_modifier_is_pressed
 from ClipAI.platform.selection_uia import capture_windows_source
+from ClipAI.platform.sensitive_control import is_sensitive_control_label
 from ClipAI.platform.window_focus import process_executable_name
 
 _EDITOR_CLASSES = frozenset({"edit", "richedit20w", "richedit50w", "richeditd2dpt"})
@@ -58,6 +59,8 @@ def _editor(source: SelectionSource) -> tuple[int, str, str]:
             or user.GetWindowLongW(edit, -16) & _UNSAFE_STYLES
             or not 0 < user.GetWindowTextW(top, title, len(title)) < len(title) - 1):
         raise PasteFailure("target_changed", "此欄位不支援可復原的原生文字替換。")
+    if is_sensitive_control_label(title.value) or _message(edit, 0x00D2):  # EM_GETPASSWORDCHAR
+        raise PasteFailure("target_changed", "受保護的欄位不能讀取或貼上。")
     return edit, title.value, editor_class
 
 

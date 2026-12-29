@@ -404,7 +404,7 @@ class EntryPanelRuntimeModule:
                 read_target = self._read_current_paste_target
                 if read_target is not None and not direct_target_matches(proof.source.window, read_target()):
                     self._presenter.transition_entry_panel_to_popup(current.panel_id, workflow_id)
-                    return None  # Workflow admission will show the original-window refusal.
+                    return False
                 if self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
                     return True
             self._presenter.transition_entry_panel_to_popup(
@@ -583,6 +583,12 @@ class EntryPanelRuntimeModule:
                     self._enqueue(EntryPanelInputPreparationProgress(panel_id, preparation_id, "waiting_for_window"))
 
             try:
+                read_target = self._read_current_paste_target
+                if read_target is not None and not direct_target_matches(target, read_target()):
+                    self._enqueue(EntryPanelInputPreparationFailed(
+                        panel_id, preparation_id, "原視窗已切換，請重新開啟動作面板。",
+                    ))
+                    return
                 wait_policy = ExternalWindowWaitPolicy()
                 activation_started_at = time.monotonic()
                 activation = self._external_window_activator.activate(

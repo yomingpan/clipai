@@ -144,7 +144,7 @@ class ActionExecutor:
             if invocation.english_direct_paste and (
                 not result.text.strip() or result.finish_reason not in (None, "stop", "STOP", "end_turn")
             ):
-                raise ClipAIError("未取得完整的英文譯文，已停止貼上。")
+                raise ClipAIError("未取得完整的文字結果，已停止貼上。")
             if workflow.update(
                 invocation.invocation_id,
                 SessionStatus.PROCESSING_RESULT,
@@ -158,7 +158,7 @@ class ActionExecutor:
                 ),
             )
             if invocation.english_direct_paste and not processed.text.strip():
-                raise ClipAIError("未取得可核對的英文譯文，已停止貼上。")
+                raise ClipAIError("未取得可核對的文字結果，已停止貼上。")
             show_guidance_hint = self._consume_guidance_hint(action, invocation)
 
             def publish_popup(routed: ProcessedResult) -> None:

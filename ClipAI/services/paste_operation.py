@@ -8,7 +8,7 @@ from typing import Literal
 
 from ClipAI.core.commands import PasteOperationCompleted
 from ClipAI.core.errors import CancelledError, PASTE_FAILURE_MESSAGES, PasteFailure
-from ClipAI.core.models import PasteDispatchReceipt, PasteOutcome, PasteRequest, DirectSelection, WorkflowOrigin
+from ClipAI.core.models import PasteDispatchReceipt, PasteOutcome, PasteRequest, PasteTarget, DirectSelection, WorkflowOrigin
 from ClipAI.core.ports import TargetedPasteOutput
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.clipboard_transaction import ClipboardTransactionCoordinator, TemporaryTextResult
@@ -26,6 +26,7 @@ class PasteOperationCoordinator:
         clipboard_transactions: ClipboardTransactionCoordinator,
         dispatcher: TargetedPasteOutput,
         completion_sink: Callable[[PasteOperationCompleted], None],
+        direct_target_is_current: Callable[[PasteTarget], bool] | None = None,
         native_edit_dispatch: Callable[[DirectSelection, str, CancellationToken], PasteDispatchReceipt] | None = None,
         word_dispatch: Callable[[DirectSelection, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
     ) -> None:
@@ -33,6 +34,7 @@ class PasteOperationCoordinator:
         self._dispatcher = dispatcher
         self._word_dispatch = word_dispatch
         self._native_edit_dispatch = native_edit_dispatch
+        self._direct_target_is_current = direct_target_is_current
         self._completion_sink = completion_sink
         self._active: _ActivePaste | None = None
         self._lock = threading.RLock()
@@ -106,6 +108,8 @@ class PasteOperationCoordinator:
                         or proof.source.window.window_token != request.target.window_token
                         or proof.source.window.process_id != request.target.process_id):
                     raise PasteFailure("target_changed", "無法驗證原選取欄位。")
+                if self._direct_target_is_current is not None and not self._direct_target_is_current(request.target):
+                    raise PasteFailure("target_changed", "原視窗在等待結果時已切換，已改為預覽。")
                 if proof.method == "native_edit" and self._native_edit_dispatch is not None:
                     try:
                         receipt = self._native_edit_dispatch(proof, request.text, active.cancellation)

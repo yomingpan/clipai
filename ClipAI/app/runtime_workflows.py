@@ -379,6 +379,14 @@ class WorkflowRuntimeModule:
             return (operation_id,)
         return ()
 
+    def retire_hidden_direct_output(self) -> None:
+        visible = self._visible_record()
+        if visible is None:
+            return
+        workflow_id, record = visible
+        if record.direct is not None and record.direct.target is not None:
+            self._end(workflow_id, "cancel")
+
     def cancel_all_content_operations(self) -> tuple[str, ...]:
         return self.cancel_active_operations()
 
@@ -505,6 +513,7 @@ class WorkflowRuntimeModule:
                 )
         command = StartAction(action_id, press_type, result_route)
         if result_route == "speech":
+            self.retire_hidden_direct_output()
             workflow_id = self._start_headless_action(
                 action,
                 command,

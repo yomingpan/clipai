@@ -329,6 +329,7 @@ class AppRuntime:
                     ):
                         resolved = replace(resolved, english_direct_paste=True)
                         if command.editor_source is not None and self._settle_editor_focus is not None:
+                            self._workflow_module.retire_hidden_direct_output()
                             self._wait_for_editor(command.press_id, command.editor_source, resolved)
                             return
                     self._route(resolved)

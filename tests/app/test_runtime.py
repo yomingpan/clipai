@@ -3996,3 +3996,27 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         expected = {"notepad": "Nice to see you this morning.", "paragraph": "Good morning.\n"}
         assert outputs.pasted == [expected.get(case, "Good morning.")] and not view.snapshots
         assert notifier.messages == []
+
+
+@pytest.mark.parametrize(("action_id", "press"), [
+    ("translate_to_english", "short"), ("translate_to_english", "long"),
+    ("shorten_content", "short"), ("intent_preserving_dictation_editor", "short"),
+    ("extract_screenshot_text", "short"), ("english_companion", "short"), ("reading_friction", "short"),
+])
+def test_configured_shortcuts_request_the_saved_direct_output_only_for_supported_actions(monkeypatch, action_id, press):
+    from unittest.mock import Mock
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS
+
+    action = EntryActionRef(action_id, press)
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(
+        english_direct_paste=True,
+        direct_replacement_actions=frozenset({action}),
+    )))
+    runtime, *_ = make_runtime(config_bundle=load_config_bundle(), guidance_preferences=prefs)
+    start = Mock()
+    monkeypatch.setattr(runtime._workflow_module, "start_action", start)
+    runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), action_id, press))
+    runtime.drain_commands()
+    assert start.call_args.args == (action_id, press)
+    assert start.call_args.kwargs["direct"] is (action in DIRECT_OUTPUT_ACTIONS)
