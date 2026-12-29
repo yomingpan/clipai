@@ -1246,6 +1246,9 @@ class WorkflowRuntimeModule:
                 or command.origin != WorkflowOrigin(command.workflow_id, record.direct.step_id)):
             return
         outcome = command.outcome
+        if outcome.needs_review:
+            self._preview_direct(command.workflow_id, record, outcome.message)
+            return
         if outcome.delivery == "dispatched_unconfirmed" or outcome.state == "cancelled":
             self._end(command.workflow_id, "release")
             if self._notifier is not None and outcome.state == "cancelled":

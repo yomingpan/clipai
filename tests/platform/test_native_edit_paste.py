@@ -10,7 +10,6 @@ from ClipAI.services.paste_operation import PasteOperationCoordinator
 
 @pytest.mark.parametrize("application, editor_class", [
     ("Notepad", "richeditd2dpt"),
-    ("AnotherEditor", "edit"),
     ("RichTextEditor", "richedit50w"),
 ])
 @pytest.mark.parametrize("case", [
@@ -35,6 +34,7 @@ def test_native_replacement_is_targeted_undoable_and_clipboard_free(
     monkeypatch.setattr(native, "windows_modifier_is_pressed", lambda _: case == "held")
 
     def message(hwnd, code, param=0, data=0):
+        nonlocal text, bounds
         if code == native._EM_GETLINECOUNT:
             return 3
         if code == native._EM_LINEINDEX:
@@ -53,6 +53,9 @@ def test_native_replacement_is_targeted_undoable_and_clipboard_free(
         calls.append((hwnd, param, ctypes.wstring_at(data)))
         if case == "uncertain":
             raise TimeoutError()
+        text = text.replace("早安。", ctypes.wstring_at(data))
+        caret = start + len(ctypes.wstring_at(data))
+        bounds = caret | (caret << 16)
         return 1
 
     monkeypatch.setattr(native, "_message", message)
@@ -94,6 +97,7 @@ def test_native_replacement_is_targeted_undoable_and_clipboard_free(
     if case in {"ok", "uncertain"}:
         assert calls == [(2, 1, "Good morning.")]
         assert results[0].outcome.state == "dispatched_unconfirmed"
+        assert results[0].outcome.needs_review is (case == "uncertain")
     else:
         assert calls == []
         assert results[0].outcome.state == ("cancelled" if case == "cancel" else "failed")
@@ -199,3 +203,68 @@ def test_final_sentence_with_native_terminal_mark(monkeypatch, kind, extra):
     with pytest.raises(PasteFailure):
         adapter.dispatch(proof, "Translation", CancellationToken())
     assert writes == [1]
+
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("editor_class", ["Edit", "RICHEDIT50W"])
+@pytest.mark.parametrize("selected", [False, True])
+def test_hidden_win32_field_reads_back_and_undoes_one_native_edit(monkeypatch, editor_class, selected):
+    import os
+    from ctypes import wintypes
+    from ClipAI.core.state import CancellationToken
+
+    if os.name != "nt":
+        pytest.skip("requires Windows controls")
+    rich_edit = ctypes.WinDLL("Msftedit.dll") if editor_class == "RICHEDIT50W" else None
+    user32 = ctypes.windll.user32
+    create = user32.CreateWindowExW
+    create.argtypes = (
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    )
+    create.restype = wintypes.HWND
+    parent = create(0, "Static", "ClipAI disposable editor", 0, 0, 0, 400, 200, None, None, None, None)
+    assert parent
+    edit = None
+    try:
+        edit = create(0, editor_class, "", 0x40000004, 0, 0, 400, 200, parent, None, None, None)
+        assert edit
+        original = "left text right"
+        payload = ctypes.create_unicode_buffer(original)
+        native._message(edit, 12, 0, ctypes.addressof(payload))  # WM_SETTEXT
+        native._message(edit, 0xB1, 5, 9 if selected else 5)  # EM_SETSEL
+        source = SelectionSource(
+            ExternalWindowRef(f"hwnd:{parent:x}", os.getpid(), 1), f"hwnd:{edit:x}",
+        )
+        # The disposable controls are hidden. Emulate foreground identity only.
+        monkeypatch.setattr(native, "_editor", lambda _: (edit, "ClipAI disposable editor", editor_class.casefold()))
+        monkeypatch.setattr(native, "capture_windows_source", lambda _: source)
+        monkeypatch.setattr(native, "windows_modifier_is_pressed", lambda _: False)
+        adapter = native.NativeEditPaste()
+        proof = adapter.capture(source)
+        assert proof.text == ("text" if selected else "")
+        if editor_class == "Edit" and selected:
+            from ClipAI.core.errors import PasteFailure
+
+            with pytest.raises(PasteFailure, match="單次復原"):
+                adapter.dispatch(proof, "TEST", CancellationToken())
+            original_after_refusal = ctypes.create_unicode_buffer(80)
+            native._message(edit, native._WM_GETTEXT, len(original_after_refusal), ctypes.addressof(original_after_refusal))
+            assert original_after_refusal.value == original
+            return
+        receipt = adapter.dispatch(proof, "TEST", CancellationToken())
+        assert not receipt.needs_review
+        after = ctypes.create_unicode_buffer(80)
+        native._message(edit, native._WM_GETTEXT, len(after), ctypes.addressof(after))
+        assert after.value == ("left TEST right" if selected else "left TESTtext right")
+        assert native._message(edit, 0xC7)  # EM_UNDO
+        native._message(edit, native._WM_GETTEXT, len(after), ctypes.addressof(after))
+        assert after.value == original
+    finally:
+        if edit:
+            user32.DestroyWindow(wintypes.HWND(edit))
+        user32.DestroyWindow(wintypes.HWND(parent))
+        if rich_edit is not None:
+            del rich_edit

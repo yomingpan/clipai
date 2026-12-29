@@ -1140,6 +1140,7 @@ class PasteRequest:
 class PasteDispatchReceipt:
     state: Literal["dispatched_unconfirmed"]
     detail: str = ""
+    needs_review: bool = False
 
 
 @dataclass(frozen=True)
@@ -1149,6 +1150,7 @@ class PasteOutcome:
     cleanup: PasteCleanupState
     message: str = ""
     reason: PasteFailureReason | None = None
+    needs_review: bool = False
 
 
 @dataclass(frozen=True)

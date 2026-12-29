@@ -292,7 +292,10 @@ def _paste_outcome(result: TemporaryTextResult[PasteDispatchReceipt]) -> PasteOu
         message = result.value.detail or "Paste command was sent, but the target application cannot confirm completion. Check the target before trying again."
         if result.cleanup == "external_change":
             message += " The clipboard changed externally, so ClipAI did not overwrite it."
-        return PasteOutcome("dispatched_unconfirmed", delivery, result.cleanup, message)
+        return PasteOutcome(
+            "dispatched_unconfirmed", delivery, result.cleanup, message,
+            needs_review=result.value.needs_review,
+        )
     if result.cancelled or isinstance(result.error, CancelledError):
         return PasteOutcome("cancelled", "not_dispatched", result.cleanup)
     return _failed_outcome(result.error, cleanup=result.cleanup)

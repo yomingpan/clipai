@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from ClipAI.core.errors import PasteFailure
 from ClipAI.core.commands import AppCommand, ShortcutPressInvoked, StartAction
-from ClipAI.core.models import ENGLISH_TRANSLATION, OCR_INSERTION_ACTIONS, EntryActionRef, DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
+from ClipAI.core.models import ENGLISH_TRANSLATION, OCR_INSERTION_ACTIONS, EntryActionRef, ExternalWindowRef, DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
 
 # Word uses a deliberately closed vocabulary. No inference from length, confidence or profile.
 _TRANSLATIONS = {
@@ -117,6 +117,13 @@ def prepare_direct_paste(
         return DirectPastePreparation(reason="無法讀取原選取範圍，已改為預覽。")
 
 
+def direct_target_matches(window: ExternalWindowRef, target: PasteTarget | None) -> bool:
+    return bool(
+        target and target.window_token == window.window_token and target.process_id == window.process_id
+        and (not window.observation_sequence or target.external_focus_epoch <= window.observation_sequence)
+    )
+
+
 def bind_english_paste(
     step_id: str, source: InputTarget, target: PasteTarget | None,
     read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None,
@@ -126,7 +133,7 @@ def bind_english_paste(
     if source.kind != "external_text" or request is None or request.source is None:
         return EnglishPasteIntent(step_id, None, "無法確認原外部選取欄位，已改為預覽。")
     window = request.source.window
-    if not target or target.window_token != window.window_token or target.process_id != window.process_id:
+    if target is None or not direct_target_matches(window, target):
         return EnglishPasteIntent(step_id, None, WINDOW_CHANGED)
     app = target.application_name.casefold()
     preparation = source.prepared_direct_paste

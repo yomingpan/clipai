@@ -3803,7 +3803,7 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
 
 
 @pytest.mark.parametrize("case", [
-    "direct", "notepad", "other_editor", "native_unconfirmed", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "direct", "notepad", "other_editor", "native_unconfirmed", "needs_review", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
     "paragraph", "internal_break",
     "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
     "panel_once", "panel_switched", "panel_handoff_failed",
@@ -3962,6 +3962,21 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         return
     assert not view.snapshots and paste.active.target.direct_selection == proof
     request = paste.active
+    if case == "needs_review":
+        from ClipAI.core.commands import PasteOperationCompleted
+        from ClipAI.core.models import PasteOutcome
+
+        runtime.enqueue(PasteOperationCompleted(
+            request.operation_id, workflow_id,
+            PasteOutcome("dispatched_unconfirmed", "dispatched_unconfirmed", "not_required",
+                         "Check the original field.", needs_review=True),
+            request.origin,
+        ))
+        runtime.drain_commands()
+        assert view.snapshots[-1].output_preview_reason == "Check the original field."
+        assert view.snapshots[-1].content == "Good morning."
+        assert not outputs.pasted and not outputs.copied
+        return
     if case == "cancel":
         paste.request_cancel(request.operation_id)
     elif case == "failed":

@@ -63,6 +63,10 @@ def _editor(source: SelectionSource) -> tuple[int, str, str]:
 
 class NativeEditPaste:
     def capture(self, source: SelectionSource) -> DirectSelection:
+        proof, _ = self._capture_document(source)
+        return proof
+
+    def _capture_document(self, source: SelectionSource) -> tuple[DirectSelection, bytes]:
         edit, title, editor_class = _editor(source)
         application = process_executable_name(source.window.process_id, unavailable="").casefold()
         if not application:
@@ -127,7 +131,7 @@ class NativeEditPaste:
             source, editor_class, title, start, text_end, selected, application,
             sha256(raw).digest(), method="native_edit",
             includes_terminal_mark=includes_terminal_mark,
-        )
+        ), offsets
 
     def dispatch(self, expected: DirectSelection, text: str, cancellation: CancellationToken) -> PasteDispatchReceipt:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -135,13 +139,16 @@ class NativeEditPaste:
             raise PasteFailure("target_changed", "無法驗證純文字譯文。")
         payload = ctypes.create_unicode_buffer(text.replace("\n", "\r\n"))
         try:
-            current = self.capture(expected.source)
+            current, original = self._capture_document(expected.source)
         except PasteFailure:
             raise
         except Exception as error:
             raise PasteFailure("target_changed", "無法再確認原欄位選文。") from error
         if current != expected:
             raise PasteFailure("target_changed", "原視窗、選取範圍或原文已變更。")
+        undoable_classes = {"edit", "richedit50w"} if expected.start == expected.end else {"richedit50w", "richeditd2dpt"}
+        if expected.build not in undoable_classes:
+            raise PasteFailure("target_changed", "此欄位的這項寫入尚未通過單次復原驗證。")
         if any(windows_modifier_is_pressed(key) is not False for key in ("ctrl", "alt", "shift")):
             raise PasteFailure("modifiers_held", "快捷鍵尚未放開。")
         edit, title, editor_class = _editor(expected.source)
@@ -152,11 +159,24 @@ class NativeEditPaste:
                 or _message(edit, _EM_GETSEL) != (expected.start | (native_end << 16))
                 or capture_windows_source(expected.source.window) != expected.source):
             raise PasteFailure("target_changed", "原視窗或選取範圍已變更。")
+        expected_document = (
+            original[:expected.start * 2].decode("utf-16-le")
+            + text + original[expected.end * 2:].decode("utf-16-le")
+        ).replace("\r\n", "\n").replace("\r", "\n")
+        if len(expected_document.replace("\n", "\r\n").encode("utf-16-le")) // 2 > _MAX_UNITS:
+            raise PasteFailure("target_changed", "貼上後的欄位內容超過可核對範圍。")
         if cancellation.is_cancelled:
             raise CancelledError("Paste cancelled")
+        review = PasteDispatchReceipt(
+            "dispatched_unconfirmed", "請核對原欄位，貼上結果無法確認。", needs_review=True,
+        )
         try:
-            # TRUE requests a single native undoable edit. No clipboard or global input.
+            # TRUE requests one undoable edit. Read-back is passive and cannot retry the write.
             _message(edit, _EM_REPLACESEL, 1, ctypes.addressof(payload))
+            after, actual = self._capture_document(expected.source)
+            actual_document = actual.decode("utf-16-le").replace("\r\n", "\n").replace("\r", "\n")
+            if after.document != expected.document or after.build != expected.build or actual_document != expected_document:
+                return review
         except Exception:
-            return PasteDispatchReceipt("dispatched_unconfirmed", "請核對原欄位，貼上結果無法確認。")
+            return review
         return PasteDispatchReceipt("dispatched_unconfirmed")

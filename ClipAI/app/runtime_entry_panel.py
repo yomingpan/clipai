@@ -16,6 +16,7 @@ from ClipAI.core.models import (
     ActionStartAdmission,
     ActiveWorkflowContext,
     DirectPastePreparation,
+    PasteTarget,
     DirectSelection,
     EntryActionRef,
     EntryInputPreparationId,
@@ -37,7 +38,7 @@ from ClipAI.core.ports import EntryPanelPresenter, ExternalWindowActivator
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.entry_panel import EntryPanelCoordinator
-from ClipAI.services.english_direct_paste import prepare_direct_paste
+from ClipAI.services.english_direct_paste import direct_target_matches, prepare_direct_paste
 from ClipAI.services.entry_input_preview import build_entry_input_preview, allows_entry_panel_clipboard_fallback, resolve_entry_action_input
 from ClipAI.services.input_resolver import InputResolver
 from ClipAI.services.input_target_resolver import InputTargetResolver
@@ -108,6 +109,7 @@ class EntryPanelRuntimeModule:
         recent_actions: RecentActionHistory | None = None,
         consume_numeric_hint: Callable[[], bool] = lambda: False,
         read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None = None,
+        read_current_paste_target: Callable[[], PasteTarget | None] | None = None,
     ) -> None:
         self._coordinator = coordinator
         self._actions = actions
@@ -122,6 +124,7 @@ class EntryPanelRuntimeModule:
         self._recent_actions = recent_actions
         self._consume_numeric_hint = consume_numeric_hint
         self._read_direct_selection = read_direct_selection
+        self._read_current_paste_target = read_current_paste_target
         self._input_targets = InputTargetResolver()
         self._source: EntryPanelSource | None = None
         self._task_id: str | None = None
@@ -397,8 +400,13 @@ class EntryPanelRuntimeModule:
                 or document.source == "screenshot" and proof.method == "native_edit"
                 and proof.start == proof.end and not proof.text
             )
-            if eligible and proof is not None and self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
-                return True
+            if eligible and proof is not None:
+                read_target = self._read_current_paste_target
+                if read_target is not None and not direct_target_matches(proof.source.window, read_target()):
+                    self._presenter.transition_entry_panel_to_popup(current.panel_id, workflow_id)
+                    return None  # Workflow admission will show the original-window refusal.
+                if self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
+                    return True
             self._presenter.transition_entry_panel_to_popup(
                 current.panel_id,
                 workflow_id,

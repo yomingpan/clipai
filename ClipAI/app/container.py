@@ -476,6 +476,7 @@ def build_runtime(
             recent_actions=recent_actions,
             consume_numeric_hint=user_preferences_module.consume_entry_numeric_hint,
             read_direct_selection=read_direct_selection,
+            read_current_paste_target=lambda: result_output_module.current_paste_target,
         )
         if bundle.app.entry_panel_enabled
         else None
