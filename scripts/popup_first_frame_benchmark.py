@@ -18,6 +18,7 @@ from ClipAI.core.models import (
     EntryPanelSnapshot,
     PopupBounds,
 )
+from ClipAI.core.popup_presentation import PopupPresentationModel
 from ClipAI.platform.native_window import WindowsNativeWindowSurface
 from ClipAI.support.statistics import percentile
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface
@@ -82,9 +83,19 @@ def _build_popup(root, host: PrimarySurfaceHost, lease) -> BaseDialog:
         show_on_create=False,
     )
     surface = BaseResultSurface(dialog)
-    surface.set_title("縮短內容")
-    surface.set_source_preview("正在處理選取內容")
-    surface.set_model("benchmark")
+    surface.render(PopupPresentationModel(
+        title="縮短內容",
+        model="benchmark",
+        source_preview="正在處理選取內容",
+        pinned=False,
+        back=False,
+        contract=None,
+        input_source="selection",
+        guidance=False,
+        enabled_actions=(),
+        speaking=False,
+        feedback=None,
+    ))
     surface.set_loading()
     return dialog
 
