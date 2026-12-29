@@ -587,7 +587,7 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
         assert len(starts) == 1
         assert [event for event in events if isinstance(event, ShortcutPressInvoked)] == [
             ShortcutPressInvoked(starts[0].press_id, "translate_to_english", "long" if long_press else "short",
-                                 editor_source=None if long_press else source)
+                                 editor_source=source)
         ]
         assert [event for event in events if isinstance(event, ShortcutPressEnded)] == [
             ShortcutPressEnded(starts[0].press_id, "translate_to_english", "released")
