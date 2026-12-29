@@ -99,7 +99,7 @@ defaults off. Schema 10 stores only explicit boolean true. Capture the saved
 preference once at shortcut admission. An unchecked preference preserves the
 usual popup route.
 
-The first reviewed vocabulary is exactly **早安。 → Good morning.**, **晚安。 →
+For Word only, the reviewed vocabulary is exactly **早安。 → Good morning.**, **晚安。 →
 Good night.**, **謝謝你。 → Thank you.** and **明天見。 → See you tomorrow.**
 Source punctuation is significant. The reviewed English result may omit its final period. The provider must finish with the exact reviewed
 plain text, unchanged by presentation cleanup. These pairs constrain this
@@ -107,8 +107,11 @@ experiment only. They never supply a translation or replace provider execution.
 
 WorkflowRuntimeModule binds the explicit intent to the invocation and its
 external selection request before the first projection. The native adapter
-checks only that bound source, never supplies provider input, and cannot
-activate windows. Require the same observed HWND, process, focused document
+checks only that bound source and cannot activate windows. When the native
+editor has already verified the selection and captured its document digest,
+use that frozen selection as the invocation input. Avoid a duplicate UIA read
+that can fail after a focus change. Without native evidence, the standard
+selection reader and explicit clipboard recovery still apply. Require the same observed HWND, process, focused document
 pane, build, document, range endpoints and text. In Word require main story and reject
 restricted documents, revisions, fields, tables, form controls and links.
 Only a complete accepted step with matching identity may consume the intent
@@ -125,24 +128,25 @@ manual clipboard fallback, retry, automatic undo or submission is permitted.
 After dispatch report **已發出貼上指令，請核對原欄位。** even if the call returned
 normally. Do not count receipt as successful delivery.
 
-**Notepad manual acceptance.** Both general support lists are empty. On
-Microsoft.WindowsNotepad 11.2609.11.0 x64 the beta can exercise a disposable
-test tab titled `ClipAI-Pilot-<six lowercase hex digits>.txt - 記事本`
-(also accepts the English app title, a hidden file extension and an optional unsaved-change star). Require exactly
-`LEFT <selection> RIGHT` on one line. The standard vocabulary still applies.
-Other tabs and versions preview. Bind the foreground Notepad window, package,
-focused RichEditD2DPT child, editable styles, title, UTF-16 offsets, selection
-and a digest of the bounded single-line document (maximum 128 UTF-16 units).
-Only the existing selection resolver supplies input. The existing Paste
-Operation owner dispatches a single synchronous EM_REPLACESEL with undo enabled
-to the verified child, without clipboard use or window activation. No automatic
-undo. Timeouts after dispatch remain unconfirmed.
+**Cross-app Windows beta.** Eligibility follows the focused editor rather
+than the executable name, app version, or filename. Unicode Win32 Edit,
+RichEdit20W, RichEdit50W and RichEditD2DPT can participate when the control
+is visible, enabled, writable and neither password-protected nor restricted
+to numbers or a forced case. The beta reads at most 4096 UTF-16 units and
+supports multiline documents and selections. Native edits require a complete,
+unchanged plain-text response with the same line count as the selection.
+Use the native last line offset and length to verify whether CRLF counts as one or two UTF-16 units.
+The Word vocabulary does not apply to native text controls.
+It binds the window, process, focused child, control class, title, selection
+and document digest. The Paste Operation owner sends one undoable native
+EM_REPLACESEL to the checked child. This path does not touch the clipboard.
+Unsupported or changed controls fall back to preview.
 
-Before promotion, select `早安。` in `LEFT 早安。 RIGHT`, enable the tray beta,
-press physical Ctrl+Alt+2 and confirm `LEFT Good morning. RIGHT`. A single
-Ctrl+Z must restore the complete original. Repeat with the other reviewed
-pairs and compare against the regular preview path. A native undo-available
-flag alone is insufficient.
+Manual acceptance on a new app uses disposable text. Select `早安。` in
+`LEFT 早安。 RIGHT`, enable the tray beta, press physical Ctrl+Alt+2, and
+check the result. One Ctrl+Z should restore the complete original. The
+Notepad fixture passed manual acceptance. Other control hosts need their
+own observations.
 
 **Acceptance gate.** The production build allowlist starts empty. Before
 adding a Word build, test a release candidate restricted to that build in a

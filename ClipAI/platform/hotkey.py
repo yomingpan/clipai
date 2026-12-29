@@ -11,6 +11,7 @@ from ClipAI.core.commands import EntryPanelDigitPressed, InterruptionRequested, 
 from ClipAI.core.models import ModifierHoldId, ShortcutObservationSnapshot, ShortcutPressId, ShortcutPressRef
 from ClipAI.platform.keyboard_state import MODIFIER_KEYS, WINDOWS_OEM_KEY_TOKENS, windows_key_is_pressed
 from ClipAI.platform.keyboard_menu import mask_alt_menu
+from ClipAI.platform.window_focus import foreground_executable_name
 
 logger = logging.getLogger("clipai.hotkey")
 
@@ -36,6 +37,10 @@ _VK_ALPHA_MAP = {code: chr(code).lower() for code in range(65, 91)}
 _ENTRY_PANEL_CONFLICT_KEYS = frozenset({"altgr", "cmd", "tab", "f4", "space"})
 _LLKHF_INJECTED = 0x10
 _ESCAPE_MODIFIER_KEYS = (*MODIFIER_KEYS, "cmd")
+_TRANSLATION_BINDING = frozenset({"ctrl", "alt", "2"})
+_VK_TOP_ROW_2 = 0x32
+_KEY_DOWN_MESSAGES = (0x0100, 0x0104)
+_KEY_UP_MESSAGES = (0x0101, 0x0105)
 
 
 def _describe_key(key) -> str:
@@ -55,7 +60,7 @@ def _allow_physical_windows_key(_message, data) -> bool:
 
 
 class _WindowsHotkeyEventFilter:
-    """Mask native menu activation and consumed dictation trigger keys.
+    """Mask native menu activation and consume keys owned by ClipAI.
 
     No second hold registry: the dispatcher owns whether this release belongs
     to a consumed Entry Panel hold. Injected mask keys pass to Windows, but are
@@ -70,6 +75,7 @@ class _WindowsHotkeyEventFilter:
         key_is_pressed: Callable[[str], bool | None] = windows_key_is_pressed,
         inline_escape_owner: Callable[[], bool] = lambda: False,
         popup_escape_owner: Callable[[], bool] = lambda: False,
+        foreground_executable: Callable[[], str] = foreground_executable_name,
     ) -> None:
         self._dispatcher = dispatcher
         self._mask_menu = mask_menu
@@ -78,23 +84,65 @@ class _WindowsHotkeyEventFilter:
         self._popup_escape_owner = popup_escape_owner
         self._listener = None
         self._esc_suppressed = False
+        self._foreground_executable = foreground_executable
+        # None until down, otherwise remember both pass-through and consumed
+        # presses so auto-repeat cannot change ownership mid-press.
+        self._translation_trigger_consumed: bool | None = None
+
+    @property
+    def holds_translation_trigger(self) -> bool:
+        return self._translation_trigger_consumed is True
 
     def bind_listener(self, listener) -> None:
         self._listener = listener
 
-    def _suppress_trigger_event(self, message: int, vk: int) -> None:
+    def _suppress_trigger_event(self, message: int, vk: int, *, forward: bool = True) -> None:
         listener = self._listener
         if listener is None:
             return
         # Keep pynput's ordered semantic queue intact before the hook prevents
         # the physical trigger from reaching the foreground application.
-        listener._message_loop.post(listener._WM_PROCESS, message, vk)
+        if forward:
+            listener._message_loop.post(listener._WM_PROCESS, message, vk)
         listener.suppress_event()
+
+    def _claim_translation_trigger(self) -> bool:
+        return (
+            self._listener is not None
+            and self._dispatcher.can_consume_translation_trigger
+            and self._key_is_pressed("ctrl") is True
+            and self._key_is_pressed("alt") is True
+            and all(self._key_is_pressed(key) is False for key in ("altgr", "shift", "cmd", "top_row_2"))
+            and self._foreground_executable().casefold() == "notepad"
+        )
+
+    def _mask_consumed_alt_menu(self) -> None:
+        try:
+            self._mask_menu()
+        except Exception:
+            # A failed mask must not interrupt the original key lifecycle.
+            logger.warning("[clipai] Alt menu mask failed", exc_info=True)
 
     def __call__(self, message, data) -> bool:
         if not _allow_physical_windows_key(message, data):
             return False
         vk = int(getattr(data, "vkCode", 0))
+        if vk == _VK_TOP_ROW_2:
+            if message in _KEY_DOWN_MESSAGES:
+                first_down = self._translation_trigger_consumed is None
+                if first_down:
+                    self._translation_trigger_consumed = self._claim_translation_trigger()
+                    if self.holds_translation_trigger:
+                        # With 2 consumed, Notepad can interpret the remaining Alt
+                        # events as menu navigation and move focus out of the editor.
+                        self._mask_consumed_alt_menu()
+                if self.holds_translation_trigger:
+                    self._suppress_trigger_event(message, vk, forward=first_down)
+            elif message in _KEY_UP_MESSAGES:
+                consumed = self.holds_translation_trigger
+                self._translation_trigger_consumed = None
+                if consumed:
+                    self._suppress_trigger_event(message, vk)
         if vk == 0x1B:  # VK_ESCAPE
             if message in (0x0100, 0x0104):
                 if (
@@ -110,11 +158,7 @@ class _WindowsHotkeyEventFilter:
             entry_claimed = self._dispatcher.consume_entry_alt_release()
             solo_claimed = self._dispatcher.consume_solo_release() if vk == 0xA5 else False
             if entry_claimed or solo_claimed:
-                try:
-                    self._mask_menu()
-                except Exception:
-                    # Never lose physical Alt-up or stop the hook on injection failure.
-                    logger.warning("[clipai] Alt menu mask failed", exc_info=True)
+                self._mask_consumed_alt_menu()
         return True
 
 
@@ -266,6 +310,7 @@ class _HotkeyDispatcher:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._hotkeys = [(shortcut_id, frozenset(tokens)) for shortcut_id, tokens in hotkeys]
+        self._translation_trigger_registered = ("translate_to_english", _TRANSLATION_BINDING) in self._hotkeys
         self._solo_shortcut_id = next((sid for sid, tokens in self._hotkeys if tokens == {RIGHT_ALT_TOKEN}), None)
         self._hotkeys = [(sid, tokens) for sid, tokens in self._hotkeys if tokens != {RIGHT_ALT_TOKEN}]
         self._solo: _SoloPressState | None = None
@@ -298,6 +343,11 @@ class _HotkeyDispatcher:
         self._observers: set[int] = set()
         self._lock = threading.RLock()
         self._stopped = False
+
+    @property
+    def can_consume_translation_trigger(self) -> bool:
+        hold = self._entry_hold
+        return self._translation_trigger_registered and not self._stopped and not (hold and hold.opened)
 
     def _start_solo(self) -> None:
         assert self._solo_shortcut_id is not None
@@ -845,12 +895,18 @@ def register_hotkeys_with_long_press(
 
     logger.info("[clipai] Hotkey listener modifier_mode=%s long_press_sec=%s", modifier_mode, long_press_sec)
 
+    def physical_key_state(token: str) -> bool | None:
+        # Windows may report a suppressed key as released throughout its hold.
+        if token == "2" and event_filter.holds_translation_trigger:
+            return True
+        return windows_key_is_pressed(token)
+
     dispatcher = _HotkeyDispatcher(
         hotkeys,
         on_event,
         long_press_sec=long_press_sec,
         diagnostics_enabled=diagnostics_enabled,
-        key_is_pressed=windows_key_is_pressed,
+        key_is_pressed=physical_key_state,
         entry_panel_enabled=entry_panel_enabled,
     )
     event_filter = _WindowsHotkeyEventFilter(

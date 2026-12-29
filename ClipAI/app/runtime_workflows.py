@@ -628,6 +628,10 @@ class WorkflowRuntimeModule:
             )
             if controller.snapshot.pinned or contextual:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "目前使用既有 Pop-up，已保留預覽。")
+            if target.document is None:
+                captured = intent.captured_native_input()
+                if captured is not None:
+                    invocation = replace(invocation, input_target=replace(target, document=captured))
             if intent.target is not None and self._notifier is not None:
                 self._notifier.notify("ClipAI", "正在翻譯英文，貼上前會再次核對原選文。")
         if record.direct is not None or intent is not None:

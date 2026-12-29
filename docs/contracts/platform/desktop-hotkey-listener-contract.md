@@ -65,6 +65,15 @@ Press type.
 - An active Inline interaction or unpinned foreground Popup may claim physical
   Escape. The native filter suppresses only an unmodified key-down and its
   matching key-up; Ctrl, Alt, Shift, and Windows key chords pass through.
+- With the translation binding registered as Ctrl+Alt+2, the Windows hook
+  consumes the top-row 2 press in foreground Notepad if Ctrl and left Alt
+  are down and Shift, Right Alt, and Windows are up. It queues one press and
+  one release for the normal short/long dispatcher, suppresses repeats,
+  and preserves the original ownership until key-up. The first claimed press
+  applies the native Alt menu mask once so Notepad does not interpret the
+  remaining modifier events as menu navigation. Modifier events keep flowing
+  to Windows. An already-held 2, keypad 2, injected events, other
+  apps, and unregistered bindings keep their normal native handling.
 
 ## Observation lease
 

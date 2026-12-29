@@ -149,6 +149,20 @@ def _window_title(user32, handle: int) -> str:
         return ""
 
 
+def foreground_executable_name() -> str:
+    """Read only the current foreground process identity."""
+    try:
+        user32 = ctypes.windll.user32
+        configure_win32_api(user32, ctypes.windll.kernel32)
+        window = user32.GetForegroundWindow()
+        pid = ctypes.c_ulong()
+        if window and user32.GetWindowThreadProcessId(window, ctypes.byref(pid)):
+            return process_executable_name(pid.value, unavailable="")
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return ""
+
+
 def process_executable_name(process_id: int, *, unavailable: str = "unavailable") -> str:
     if process_id <= 0:
         return unavailable

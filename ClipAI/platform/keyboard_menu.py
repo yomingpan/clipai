@@ -34,7 +34,7 @@ class _Input(ctypes.Structure):
 
 
 def mask_alt_menu() -> None:
-    """Insert an unassigned VK_E8 pair before forwarding a claimed Alt release.
+    """Insert an unassigned VK_E8 pair while handling a consumed Alt chord.
 
     Windows/Qt otherwise interpret bare Alt-up as menu navigation. Do not inject
     Ctrl, Escape, text or a replacement Alt-up. The physical event must still be

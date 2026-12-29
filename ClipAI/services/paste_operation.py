@@ -26,13 +26,13 @@ class PasteOperationCoordinator:
         clipboard_transactions: ClipboardTransactionCoordinator,
         dispatcher: TargetedPasteOutput,
         completion_sink: Callable[[PasteOperationCompleted], None],
-        notepad_dispatch: Callable[[DirectSelection, str, CancellationToken], PasteDispatchReceipt] | None = None,
+        native_edit_dispatch: Callable[[DirectSelection, str, CancellationToken], PasteDispatchReceipt] | None = None,
         word_dispatch: Callable[[DirectSelection, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
     ) -> None:
         self._clipboard_transactions = clipboard_transactions
         self._dispatcher = dispatcher
         self._word_dispatch = word_dispatch
-        self._notepad_dispatch = notepad_dispatch
+        self._native_edit_dispatch = native_edit_dispatch
         self._completion_sink = completion_sink
         self._active: _ActivePaste | None = None
         self._lock = threading.RLock()
@@ -106,13 +106,13 @@ class PasteOperationCoordinator:
                         or proof.source.window.window_token != request.target.window_token
                         or proof.source.window.process_id != request.target.process_id):
                     raise PasteFailure("target_changed", "無法驗證原選取欄位。")
-                if proof.application == "notepad" and self._notepad_dispatch is not None:
+                if proof.method == "native_edit" and self._native_edit_dispatch is not None:
                     try:
-                        receipt = self._notepad_dispatch(proof, request.text, active.cancellation)
+                        receipt = self._native_edit_dispatch(proof, request.text, active.cancellation)
                         transaction = TemporaryTextResult(value=receipt)
                     except (CancelledError, PasteFailure) as error:
                         transaction = TemporaryTextResult(error=error)
-                elif proof.application == "winword" and self._word_dispatch is not None:
+                elif proof.method == "word_range" and proof.application == "winword" and self._word_dispatch is not None:
                     dispatch = self._word_dispatch
                     transaction = self._clipboard_transactions.use_temporary_text(
                         request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,

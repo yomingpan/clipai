@@ -1046,8 +1046,9 @@ class DirectSelection:
     start: int
     end: int
     text: str = field(repr=False)
-    application: Literal["winword", "notepad"]
+    application: str
     document_fingerprint: bytes = field(default=b"", repr=False)
+    method: Literal["word_range", "native_edit"] = "word_range"
 
 
 @dataclass(frozen=True)

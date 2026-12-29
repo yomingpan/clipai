@@ -18,7 +18,7 @@ from ClipAI.app.readiness import assess_provider_readiness
 from ClipAI.app.runtime import AppRuntime
 from ClipAI.app.runtime_activity import RuntimeActivityTracker
 from ClipAI.core.models import DirectSelection, SelectionSource
-from ClipAI.platform.notepad_paste import VERIFIED_NOTEPAD_PACKAGES, NotepadPaste
+from ClipAI.platform.native_edit_paste import NativeEditPaste
 from ClipAI.platform.window_focus import process_executable_name
 from ClipAI.platform.word_paste import VERIFIED_WORD_BUILDS, WordRangePaste
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
@@ -269,18 +269,16 @@ def build_runtime(
         archive=JsonlArchiveStore(paths.state_file("archive.jsonl")),
     )
     word = WordRangePaste(VERIFIED_WORD_BUILDS)
-    notepad = NotepadPaste(VERIFIED_NOTEPAD_PACKAGES)
+    native_edit = NativeEditPaste()
 
     def read_direct_selection(source: SelectionSource) -> DirectSelection | None:
         app = process_executable_name(source.window.process_id).casefold()
-        if app == "notepad":
-            return notepad.capture(source)
         if app == "winword" and VERIFIED_WORD_BUILDS:
             return word.capture(source)
-        return None
+        return native_edit.capture(source)
 
     paste_operations = PasteOperationCoordinator(
-        notepad_dispatch=notepad.dispatch,
+        native_edit_dispatch=native_edit.dispatch,
         word_dispatch=word.dispatch if VERIFIED_WORD_BUILDS else None,
         clipboard_transactions=clipboard_transactions,
         dispatcher=SystemKeyboardOutput(),

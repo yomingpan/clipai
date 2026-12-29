@@ -1,4 +1,4 @@
-"""One opt-in shortcut. Only reviewed source/result pairs can bypass review."""
+"""One opt-in shortcut. Native editor and Word eligibility checks."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -6,9 +6,9 @@ from dataclasses import dataclass, replace
 
 from ClipAI.core.errors import PasteFailure
 from ClipAI.core.commands import AppCommand, ShortcutPressInvoked, StartAction
-from ClipAI.core.models import InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
+from ClipAI.core.models import InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
 
-# A deliberately closed vocabulary. No inference from length, confidence or profile.
+# Word uses a deliberately closed vocabulary. No inference from length, confidence or profile.
 _TRANSLATIONS = {
     "早安。": "Good morning.",
     "晚安。": "Good night.",
@@ -26,6 +26,13 @@ class EnglishPasteIntent:
     reason: str = ""
     operation_id: str = ""
 
+    def captured_native_input(self) -> InputDocument | None:
+        proof = self.target.direct_selection if self.target else None
+        if proof is None or proof.method != "native_edit" or not proof.document_fingerprint or not proof.text.strip():
+            return None
+        text = proof.text.replace("\r\n", "\n").replace("\r", "\n")
+        return InputDocument(text, "selection")
+
     def preview_reason(self, step: WorkflowStep, current: PasteTarget | None) -> str:
         if (step.step_id != self.step_id or step.parent_step_id or step.press_type != "short"
                 or step.action_id != "translate_to_english"):
@@ -37,6 +44,15 @@ class EnglishPasteIntent:
         if self.target is None or current != replace(self.target, direct_selection=None):
             return WINDOW_CHANGED
         proof = self.target.direct_selection
+        if proof and proof.method == "native_edit":
+            source = proof.text.replace("\r\n", "\n").replace("\r", "\n")
+            if source != step.input_text.replace("\r\n", "\n").replace("\r", "\n"):
+                return "原選文已改變，已改為預覽。"
+            if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
+                return "無法核對完整純文字譯文，已改為預覽。"
+            if step.result_text.count("\n") != source.count("\n"):
+                return "譯文與原選文行數不同，已改為預覽。"
+            return ""
         if not proof or proof.text != step.input_text:
             return "原選文已改變，已改為預覽。"
         if step.input_text not in _TRANSLATIONS:
@@ -68,8 +84,6 @@ def bind_english_paste(
     if (not target or target.window_token != window.window_token or target.process_id != window.process_id):
         return EnglishPasteIntent(step_id, None, WINDOW_CHANGED)
     app = target.application_name.casefold()
-    if app not in {"notepad", "winword"}:
-        return EnglishPasteIntent(step_id, None, "尚未驗證此程式的貼上與復原，已改為預覽。")
     try:
         proof = read_direct_selection(request.source) if read_direct_selection else None
     except PasteFailure as error:
@@ -77,9 +91,9 @@ def bind_english_paste(
     except Exception:
         return EnglishPasteIntent(step_id, None, "無法讀取原選取範圍，已改為預覽。")
     if proof is None:
-        reason = UNVERIFIED if app == "winword" else "尚未驗證此記事本版本能一次復原，已改為預覽。"
+        reason = UNVERIFIED if app == "winword" else "無法確認原欄位支援可復原的文字替換，已改為預覽。"
         return EnglishPasteIntent(step_id, None, reason)
     if (proof.application != app or proof.source != request.source or not proof.text or not proof.build
-            or not proof.document or proof.start < 0 or proof.end - proof.start != len(proof.text)):
+            or not proof.document or proof.start < 0 or proof.end - proof.start != len(proof.text.encode("utf-16-le")) // 2):
         return EnglishPasteIntent(step_id, None, "無法確認可編輯正文與原選取範圍，已改為預覽。")
     return EnglishPasteIntent(step_id, replace(target, direct_selection=proof))

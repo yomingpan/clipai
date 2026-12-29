@@ -3803,7 +3803,7 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
 
 
 @pytest.mark.parametrize("case", [
-    "direct", "notepad", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "direct", "notepad", "other_editor", "native_unconfirmed", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
     "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
 ])
 def test_english_direct_shortcut_pipeline(monkeypatch, case):
@@ -3826,22 +3826,31 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     runtime, view, supervisor, outputs, _ = make_runtime(
         config_bundle=bundle, guidance_preferences=prefs, notifier=notifier,
     )
-    app = {"other_window": "Other", "notepad": "Notepad"}.get(case, "WINWORD")
+    app = {"other_window": "Other", "notepad": "Notepad", "native_unconfirmed": "Notepad", "other_editor": "AnotherEditor"}.get(case, "WINWORD")
     target = PasteTarget("hwnd:20", 20, app, "", 2)
     runtime.enqueue(ExternalForegroundChanged(target))
     source = SelectionSource(target.external_ref, "hwnd:21")
     phrase = "我同意。" if case == "risk" else "早安。"
-    proof = DirectSelection(source, "test", "doc", 3, 3 + len(phrase), phrase, "notepad" if case == "notepad" else "winword")
+    if case == "notepad":
+        phrase = "今天早上很高興見到你。"
+    proof = DirectSelection(
+        source, "test", "doc", 3, 3 + len(phrase), phrase, app.casefold(),
+        document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor"} else b"",
+        method="word_range" if app == "WINWORD" else "native_edit",
+    )
+    capture = Mock(return_value=(
+        SelectionCaptureOutcome(status="none") if case == "clipboard"
+        else SelectionCaptureOutcome(status="unknown", reason="uia_unsupported")
+        if case in {"notepad", "other_editor", "native_unconfirmed"}
+        else SelectionCaptureOutcome(text=phrase, status="selected")
+    ))
     selection = Mock(
         begin_capture=lambda _target: SelectionCaptureRequest("capture", source),
-        capture=lambda *_args, **_kwargs: (
-            SelectionCaptureOutcome(status="none") if case == "clipboard"
-            else SelectionCaptureOutcome(text=phrase, status="selected")
-        ),
+        capture=capture,
     )
-    resolver = InputResolver(Mock(read_image=lambda: None, read_text=lambda: phrase), selection)
+    resolver = InputResolver(Mock(read_image=lambda: None, read_text=lambda: "舊剪貼簿"), selection)
     module = runtime._workflow_module
-    module._read_direct_selection = None if case == "unverified" else Mock(return_value=proof)
+    module._read_direct_selection = None if case == "unverified" else Mock(return_value=None if case == "other_window" else proof)
     module._input_resolver = resolver
     module._execute_action = ActionExecutor(
         input_resolver=resolver,
@@ -3853,7 +3862,12 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     async def complete(_provider, request, _token, *, stream):
         if case == "provider_error":
             raise InputError("Provider failed")
-        result = {"empty": "", "mismatch": "Good morning.\nMore", "filtered": "Good morning.\nInput: extra"}.get(case, "Good morning.")
+        if case in {"notepad", "other_editor"}:
+            capture.assert_not_called()
+            assert phrase in request.messages[-1].content
+            assert "舊剪貼簿" not in request.messages[-1].content
+        assert case != "native_unconfirmed"
+        result = {"notepad": "Nice to see you this morning.", "empty": "", "mismatch": "Good morning.\nMore", "filtered": "Good morning.\nInput: extra"}.get(case, "Good morning.")
         yield LLMCompleted(LLMResult(result, "fake", request.model, "length" if case == "truncated" else "stop"))
 
     monkeypatch.setattr(FakeProvider, "execute", complete)
@@ -3889,6 +3903,11 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     supervisor.work[step_id]()
     runtime.drain_commands()
     paste = runtime._result_output_module._paste_operations
+    if case == "native_unconfirmed":
+        assert controller.snapshot.status == SessionStatus.AWAITING_INPUT_CHOICE
+        assert controller.snapshot.input_recovery.clipboard_document.text == "舊剪貼簿"
+        assert paste.active is None and not outputs.pasted
+        return
     if case in {"empty", "truncated", "late", "provider_error"}:
         assert paste.active is None and not outputs.pasted
         if case != "late":
@@ -3922,5 +3941,5 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     elif case == "cancel":
         assert not outputs.pasted
     else:
-        assert outputs.pasted == ["Good morning."] and not view.snapshots
+        assert outputs.pasted == ["Nice to see you this morning." if case == "notepad" else "Good morning."] and not view.snapshots
         assert "請核對" in notifier.messages[-1][1]
