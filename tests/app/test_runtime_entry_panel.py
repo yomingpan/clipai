@@ -148,10 +148,11 @@ def make_module(
     events: list[str] | None = None,
     recent_actions: RecentActionHistory | None = None,
     consume_numeric_hint=lambda: False,
+    english_direct_paste=lambda: False,
     read_direct_selection=None,
 ):
     bundle = load_config_bundle()
-    coordinator = EntryPanelCoordinator(bundle.entry_panel)
+    coordinator = EntryPanelCoordinator(bundle.entry_panel, english_direct_paste=english_direct_paste)
     presenter = Presenter(events)
     supervisor = supervisor or Supervisor()
     workflows = Workflows(foreground_workflow_id=foreground_workflow_id)
@@ -442,7 +443,7 @@ def test_external_input_is_frozen_at_open_and_selection_never_recaptures() -> No
     assert presenter.popup_transitions == [(panel_id, "workflow-1")]
 
 
-def test_english_panel_paste_uses_frozen_proof_and_never_changes_the_numbered_route():
+def test_english_panel_numbered_route_uses_saved_preference_and_frozen_proof():
     class SelectedInputs(Inputs):
         def begin_selection(self, target=None):
             return SelectionCaptureRequest("capture", SelectionSource(target, "hwnd:20"))
@@ -457,16 +458,17 @@ def test_english_panel_paste_uses_frozen_proof_and_never_changes_the_numbered_ro
         captured.append(proof)
         return proof
 
-    module, _, presenter, supervisor, workflows, _, inputs, commands, _ = make_module(
+    direct_enabled = True
+    module, coordinator, presenter, supervisor, workflows, _, inputs, commands, _ = make_module(
         input_resolver=SelectedInputs(), read_direct_selection=read_selection,
+        english_direct_paste=lambda: direct_enabled,
     )
     first = module.open().panel_id
     complete_external_preparation(module, supervisor, commands)
     translation = EntryActionRef("translate_to_english", "short")
-    module.handle(EntryPanelActionSelected(first, translation, paste_selection_once=True))
-    assert not workflows.starts  # Route only exists in the scene.
     module.handle(EntryPanelSlotSelected(first, 5))
-    module.handle(EntryPanelActionSelected(first, translation, paste_selection_once=True))
+    assert next(option for option in coordinator.snapshot.options if option.action == translation).direct_paste_enabled
+    module.handle(EntryPanelSlotSelected(first, 1))
     target = workflows.starts[-1][3]
     assert target.prepared_direct_paste.selection == captured[0]
     assert target.document == InputDocument("selected at open", "selection")
@@ -475,10 +477,11 @@ def test_english_panel_paste_uses_frozen_proof_and_never_changes_the_numbered_ro
     assert presenter.focus_handoffs == [(first, target.selection_request.source.window)]
     assert not presenter.popup_transitions
 
+    direct_enabled = False
     second = module.open().panel_id
     complete_external_preparation(module, supervisor, commands)
     module.handle(EntryPanelSlotSelected(second, 5))
-    module.handle(EntryPanelActionSelected(first, translation, paste_selection_once=True))
+    module.handle(EntryPanelActionSelected(first, translation))
     module.handle(EntryPanelSlotSelected(second, 1))
     assert workflows.direct_requests == [True, False]
     assert workflows.starts[-1][3].prepared_direct_paste is None

@@ -141,6 +141,7 @@ class EntryPanelOption:
     command: Literal["open_contextual_question"] | None = None
     opens_preview: bool = False
     can_paste_selection_once: bool = False
+    direct_paste_enabled: bool = False
 
 
 @dataclass(frozen=True)

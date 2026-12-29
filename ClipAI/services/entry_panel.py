@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from dataclasses import dataclass, replace
 
 from ClipAI.core.models import EntryInputPreparationPhase
@@ -145,9 +147,11 @@ class EntryPanelCoordinator:
         catalog: EntryPanelCatalog,
         *,
         density: EntryPanelDensity = "detailed",
+        english_direct_paste: Callable[[], bool] = lambda: False,
     ) -> None:
         self._catalog = catalog
         self._density = density
+        self._english_direct_paste = english_direct_paste
         self._snapshot: EntryPanelSnapshot | None = None
         self._question_disabled_reason = ""
         self._recent: tuple[EntryActionRef, ...] = ()
@@ -378,7 +382,11 @@ class EntryPanelCoordinator:
             long_label=candidate.long_label,
             opens_preview=candidate.action.action_id == "translate_to_english",
             can_paste_selection_once=candidate.action == EntryActionRef("translate_to_english", "short"),
+            direct_paste_enabled=self.direct_paste_for(candidate.action),
         )
+
+    def direct_paste_for(self, action: EntryActionRef | None) -> bool:
+        return action == EntryActionRef("translate_to_english", "short") and self._english_direct_paste()
 
     def _project_option_lifecycle(
         self,
@@ -394,6 +402,7 @@ class EntryPanelCoordinator:
                 )),
                 pending=self._pending and not reason,
                 disabled_reason=reason,
+                direct_paste_enabled=self.direct_paste_for(option.action),
             )
             if option.action is not None or option.command is not None
             else option

@@ -387,7 +387,8 @@ class EntryPanelRuntimeModule:
             else "external_text"
         )
         target = InputTarget(target_kind, document)
-        if paste_selection_once:
+        direct = paste_selection_once or self._coordinator.direct_paste_for(action)
+        if direct:
             target = replace(
                 target,
                 selection_request=self._source.selection_request if self._source is not None else None,
@@ -412,7 +413,7 @@ class EntryPanelRuntimeModule:
             action.action_id,
             action.press_type,
             input_target=target,
-            direct=paste_selection_once,
+            direct=direct,
             admission_origin="entry_panel",
             before_first_projection=register_handoff,
         )

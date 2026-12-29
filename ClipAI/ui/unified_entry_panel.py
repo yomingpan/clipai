@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import tkinter as tk
+import uuid
 
 import customtkinter as ctk
 from customtkinter.windows.widgets.scaling import ScalingTracker
@@ -13,6 +14,7 @@ from ClipAI.core.commands import (
     EntryPanelSlotSelected,
     EntryPanelToggleDensity,
     RetryEntryPanelInput,
+    SetEnglishDirectPaste,
     UseEntryPanelClipboard,
 )
 from ClipAI.core.models import CLIPBOARD_IMAGE_LABEL, EntryInputSourcePreview, EntryPanelOption, EntryPanelSnapshot, PopupBounds, PressType
@@ -64,6 +66,9 @@ class EntryPanelIntentAdapter:
         if snapshot != self._snapshot:
             self._selection_pending = False
         self._snapshot = snapshot
+
+    def set_english_output(self, direct: bool) -> None:
+        self._command_sink(SetEnglishDirectPaste(direct, uuid.uuid4().hex))
 
     def select(
         self, option: EntryPanelOption, *, press: PressType = "short",
@@ -616,8 +621,8 @@ class UnifiedEntryPanelDialog:
             "progress": 0,
             "started": False,
         }
-        output_menu = None
         more_output = None
+        preview_label = None
 
         def option_title(current: EntryPanelOption) -> str:
             return (
@@ -738,36 +743,37 @@ class UnifiedEntryPanelDialog:
                 preview_label.grid(row=0, column=1, padx=(4, 12), pady=7, sticky="ne")
             interactive_widgets.append(preview_label)
         if option.can_paste_selection_once and not recent:
-            output_menu = ctk.CTkFrame(card, fg_color=_CARD_HOVER_BACKGROUND)
+            output_menu = tk.Menu(card, tearoff=False)
 
-            def paste_once() -> None:
-                more_output.focus_set()
-                output_menu.grid_remove()
-                self._intent.select(latest_option, paste_selection_once=True)
-
-            paste_button = ctk.CTkButton(
-                output_menu, text="這次貼回選文", command=paste_once, anchor="w",
-            )
-            paste_button.pack(fill="x", padx=6, pady=(6, 0))
-            ctk.CTkLabel(output_menu, text="以譯文取代原先選取的文字").pack(padx=9, pady=(0, 4))
-
-            def toggle_output() -> None:
+            def open_output() -> None:
                 if not latest_option.enabled or latest_option.pending:
                     return
-                if output_menu.winfo_manager():
-                    more_output.focus_set()
-                    output_menu.grid_remove()
-                else:
-                    self._cancel_key_hold()
-                    output_menu.grid(row=3, column=0, columnspan=3, padx=12, pady=(0, 7), sticky="e")
-                    paste_button.focus_set()
+                self._cancel_key_hold()
+                output_menu.delete(0, "end")
+                for direct, label in ((False, "預覽"), (True, "直接貼上")):
+                    current = direct == latest_option.direct_paste_enabled
+                    output_menu.add_command(
+                        label=f"✓ {label}" if current else label,
+                        state="disabled" if current else "normal",
+                        command=lambda direct=direct: self._intent.set_english_output(direct),
+                    )
+                try:
+                    output_menu.tk_popup(
+                        more_output.winfo_rootx(),
+                        more_output.winfo_rooty() + more_output.winfo_height(),
+                    )
+                finally:
+                    output_menu.grab_release()
 
-            more_output = ctk.CTkButton(card, text="⋯", command=toggle_output, width=30, height=24)
+            def open_output_with_key(_event) -> str:
+                open_output()
+                return "break"
+
+            more_output = ctk.CTkButton(card, text="⋯", command=open_output, width=30, height=24)
             more_output.grid(row=0, column=2, padx=(0, 9), pady=3, sticky="e")
-            for button in (more_output, paste_button):
-                tk.Misc.configure(button, takefocus=1)
-                tk.Misc.bind(button, "<space>", self._on_enter, add="+")
-                button.bind("<space>", self._on_enter, add="+")
+            tk.Misc.configure(more_output, takefocus=1)
+            for key in ("<Return>", "<space>"):
+                tk.Misc.bind(more_output, key, open_output_with_key, add="+")
             tooltip = _Tooltip(more_output, "翻譯成英文的輸出選項", self._schedule_lifecycle)
             more_output.bind("<Destroy>", tooltip._hide, add="+")
         tile_tooltip = None
@@ -896,12 +902,12 @@ class UnifiedEntryPanelDialog:
         def update(updated: EntryPanelOption) -> None:
             nonlocal latest_option, hovered, focused
             latest_option = updated
+            if preview_label is not None:
+                preview_label.configure(text="直接貼上" if updated.direct_paste_enabled else "開啟預覽")
             if more_output is not None:
                 available = updated.enabled and not updated.pending
                 more_output.configure(state="normal" if available else "disabled")
                 tk.Misc.configure(more_output, takefocus=int(available))
-                if not available:
-                    output_menu.grid_remove()
             if recent:
                 tile_tooltip.set_text(recent_tile_tooltip(updated))
                 badge.configure(

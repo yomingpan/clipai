@@ -447,6 +447,8 @@ class AppRuntime:
             self._action_feedback_module.handle(cast(ActionFeedbackRuntimeCommand, command))
         elif isinstance(command, _USER_PREFERENCES_COMMANDS):
             accepted = self._user_preferences_module.handle(cast(UserPreferencesRuntimeCommand, command))
+            if isinstance(command, EnglishDirectPasteCompleted) and self._entry_panel_module is not None:
+                self._entry_panel_module.refresh_availability()
             if accepted and isinstance(command, SetSpeechSpeed) and command.workflow_id:
                 self._result_output_module.retime_popup(command.workflow_id, command.step_id, SPEECH_SPEED_RATES[command.speed])
         elif isinstance(command, _ACTION_LANGUAGE_COMMANDS):
