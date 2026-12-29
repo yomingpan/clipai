@@ -115,10 +115,11 @@ class WordRangePaste:
             raise PasteFailure("target_changed", "原視窗或欄位已切換。")
         if cancellation.is_cancelled:
             raise CancelledError("Paste cancelled")
+        review = PasteDispatchReceipt(
+            "dispatched_unconfirmed", "請核對 Word 原欄位，貼上結果無法確認。", needs_review=True,
+        )
         try:
             paste()
         except Exception:
-            return PasteDispatchReceipt(
-                "dispatched_unconfirmed", "請核對 Word 原欄位，貼上結果無法確認。", needs_review=True,
-            )
-        return PasteDispatchReceipt("dispatched_unconfirmed")
+            return review
+        return review

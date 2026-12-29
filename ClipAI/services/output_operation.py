@@ -151,13 +151,17 @@ class OutputOperationCoordinator:
 def paste_outcome_result(intent: OutputOperationIntent, outcome: PasteOutcome) -> OutputOperationResult:
     if intent.kind != "paste":
         raise ValueError("Paste outcome requires a Paste Operation intent")
-    if outcome.state == "failed":
+    if outcome.state == "failed" or outcome.needs_review:
+        suggestion = (
+            "請核對原欄位。" if outcome.needs_review
+            else "Try again or open diagnostics if the problem continues."
+        )
         return OutputOperationResult(
             intent.operation_id,
             intent.workflow_id,
             "paste",
             "failed",
-            UserFacingError(outcome.message, "Try again or open diagnostics if the problem continues."),
+            UserFacingError(outcome.message, suggestion),
             reason=outcome.reason,
             origin=intent.origin,
         )

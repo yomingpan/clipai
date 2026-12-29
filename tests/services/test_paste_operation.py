@@ -513,3 +513,17 @@ def test_ocr_inserts_only_at_original_native_caret():
     selection = replace(caret, end=4, text="x")
     refusal = bind_english_paste("step", external, target, lambda _: selection, action=action)
     assert refusal.target is None and refusal.preview_reason(step, target)
+
+
+def test_uncertain_direct_write_does_not_settle_as_success():
+    from ClipAI.core.models import OutputOperationIntent, PasteOutcome, WorkflowOrigin
+    from ClipAI.services.output_operation import paste_outcome_result
+
+    intent = OutputOperationIntent("paste-op", "workflow", "paste", "result", WorkflowOrigin("workflow", "step"))
+    outcome = PasteOutcome(
+        "dispatched_unconfirmed", "dispatched_unconfirmed", "not_required", "Check the target.",
+        needs_review=True,
+    )
+    result = paste_outcome_result(intent, outcome)
+    assert result.state == "failed"
+    assert result.error.message == "Check the target."
