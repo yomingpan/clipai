@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from ClipAI.core.errors import PasteFailure
 from ClipAI.core.commands import AppCommand, ShortcutPressInvoked, StartAction
-from ClipAI.core.models import ENGLISH_TRANSLATION, EntryActionRef, DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
+from ClipAI.core.models import ENGLISH_TRANSLATION, OCR_INSERTION_ACTIONS, EntryActionRef, DirectPastePreparation, InputDocument, InputTarget, PasteTarget, SelectionSource, DirectSelection, WorkflowStep
 
 # Word uses a deliberately closed vocabulary. No inference from length, confidence or profile.
 _TRANSLATIONS = {
@@ -51,7 +51,10 @@ class EnglishPasteIntent:
             return "原操作已變更，已改為預覽。"
         if self.reason:
             return self.reason
-        if step.input_source != "selection":
+        insert_ocr = self.action in OCR_INSERTION_ACTIONS
+        if insert_ocr and step.input_source != "screenshot":
+            return "來源不是觸發時的剪貼簿圖片，已改為預覽。"
+        if not insert_ocr and step.input_source != "selection":
             return "來源不是外部選取文字，已改為預覽。"
         if self.target is None:
             return WINDOW_CHANGED
@@ -63,6 +66,12 @@ class EnglishPasteIntent:
         if current != expected:
             return WINDOW_CHANGED
         proof = self.target.direct_selection
+        if insert_ocr:
+            if not proof or proof.method != "native_edit" or proof.start != proof.end or proof.text:
+                return "無法確認原文字游標，已改為預覽。"
+            if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
+                return "無法核對完整辨識文字，已改為預覽。"
+            return ""
         if proof and proof.method == "native_edit":
             source = proof.text.replace("\r\n", "\n").replace("\r", "\n")
             if source != step.input_text.replace("\r\n", "\n").replace("\r", "\n"):
@@ -111,6 +120,7 @@ def prepare_direct_paste(
 def bind_english_paste(
     step_id: str, source: InputTarget, target: PasteTarget | None,
     read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None,
+    *, action: EntryActionRef = ENGLISH_TRANSLATION,
 ) -> EnglishPasteIntent:
     request = source.selection_request
     if source.kind != "external_text" or request is None or request.source is None:
@@ -131,10 +141,15 @@ def bind_english_paste(
     if proof is None:
         reason = UNVERIFIED if app == "winword" else "無法確認原欄位支援可復原的文字替換，已改為預覽。"
         return EnglishPasteIntent(step_id, None, reason)
-    if (proof.application != app or proof.source != request.source or not proof.text or not proof.build
+    if action in OCR_INSERTION_ACTIONS:
+        if proof.method != "native_edit" or proof.start != proof.end or proof.text or not proof.document_fingerprint:
+            return EnglishPasteIntent(step_id, None, "OCR 需要原本的文字游標，已改為預覽。")
+    elif not proof.text:
+        return EnglishPasteIntent(step_id, None, "來源沒有可替換的選取文字，已改為預覽。")
+    if (proof.application != app or proof.source != request.source or not proof.build
             or not proof.document or proof.start < 0 or proof.end - proof.start != len(proof.text.encode("utf-16-le")) // 2):
         return EnglishPasteIntent(step_id, None, "無法確認可編輯正文與原選取範圍，已改為預覽。")
     return EnglishPasteIntent(
         step_id, replace(target, direct_selection=proof),
-        panel_selection=source.prepared_direct_paste is not None,
+        panel_selection=source.prepared_direct_paste is not None, action=action,
     )

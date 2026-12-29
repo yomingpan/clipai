@@ -489,3 +489,27 @@ def test_english_direct_exact_vocabulary_and_source_boundary():
         proof = DirectSelection(source, "tested", "document", 0, len(text), text, "winword")
         intent = bind_english_paste("step", external, target, lambda _: proof)
         assert intent.preview_reason(replace(step, input_text=text), target)
+
+
+def test_ocr_inserts_only_at_original_native_caret():
+    from dataclasses import replace
+    from ClipAI.core.models import DirectSelection, EntryActionRef, InputTarget, SelectionCaptureRequest, SelectionSource, WorkflowStep
+    from ClipAI.services.english_direct_paste import bind_english_paste
+
+    target = replace(TARGET, application_name="editor")
+    source = SelectionSource(target.external_ref, "hwnd:11")
+    external = InputTarget("external_text", selection_request=SelectionCaptureRequest("capture", source))
+    action = EntryActionRef("extract_screenshot_text", "short")
+    caret = DirectSelection(source, "edit", "Document", 3, 3, "", "editor", b"digest", "native_edit")
+    step = WorkflowStep(
+        "step", action.action_id, "OCR", "", "recognized", "plain_text",
+        input_source="screenshot", provider_text_unchanged=True,
+    )
+    intent = bind_english_paste("step", external, target, lambda _: caret, action=action)
+    assert intent.target.direct_selection == caret
+    assert intent.preview_reason(step, target) == ""
+    assert intent.preview_reason(replace(step, input_source="clipboard"), target)
+    assert intent.preview_reason(step, replace(target, external_focus_epoch=9))
+    selection = replace(caret, end=4, text="x")
+    refusal = bind_english_paste("step", external, target, lambda _: selection, action=action)
+    assert refusal.target is None and refusal.preview_reason(step, target)

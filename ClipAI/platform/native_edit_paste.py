@@ -72,7 +72,7 @@ class NativeEditPaste:
         length = _message(edit, _WM_GETTEXTLENGTH)
         if length > _MAX_UNITS:
             raise PasteFailure("target_changed", "文件超過 4096 個 UTF-16 單位。")
-        if not 0 <= start < end <= length + 1:
+        if not 0 <= start <= end <= length + 1:
             raise PasteFailure("target_changed", "無法確認原選取範圍。")
         # Use bounded document bytes solely for integrity. InputResolver owns provider input.
         buf = ctypes.create_unicode_buffer(_MAX_UNITS + 1)
@@ -145,6 +145,8 @@ class NativeEditPaste:
         if any(windows_modifier_is_pressed(key) is not False for key in ("ctrl", "alt", "shift")):
             raise PasteFailure("modifiers_held", "快捷鍵尚未放開。")
         edit, title, editor_class = _editor(expected.source)
+        if "\n" in text and not ctypes.windll.user32.GetWindowLongW(edit, -16) & 0x0004:
+            raise PasteFailure("target_changed", "原欄位無法接收多行文字，已改為預覽。")
         native_end = expected.end + int(expected.includes_terminal_mark)
         if (title != expected.document or editor_class != expected.build
                 or _message(edit, _EM_GETSEL) != (expected.start | (native_end << 16))

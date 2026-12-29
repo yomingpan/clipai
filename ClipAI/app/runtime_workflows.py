@@ -13,7 +13,7 @@ from ClipAI.services.voice_capture_admission import VoiceCaptureAdmissionPolicy
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ActivateWorkflow, AppCommand, CancelSession, CloseSession, ContextualSourceCaptured, ContextualSourceCaptureFailed, FollowUp, NavigateWorkflowBack, OpenContextualQuestion, PasteOperationCompleted, RefineVoiceDraftInPlace, RegenerateResult, ShortcutPressInvoked, StartAction, SubmitContextualQuestion, TogglePin, WorkflowAttentionCompleted, WorkflowStepAccepted
 from ClipAI.core.errors import InputError, PersonalStyleUnavailableError
-from ClipAI.core.models import ActionAdmissionOrigin, ActionInvocation, ActionStartAdmission, ControlSurfaceRef, EntryActionRef, InputDocument, InputTarget, InterruptibleOperationRef, PasteTarget, PersonalStyleProfile, PressType, ResultRoute, WorkflowAttention
+from ClipAI.core.models import OCR_INSERTION_ACTIONS, ActionAdmissionOrigin, ActionInvocation, ActionStartAdmission, ControlSurfaceRef, EntryActionRef, InputDocument, InputTarget, InterruptibleOperationRef, PasteTarget, PersonalStyleProfile, PressType, ResultRoute, WorkflowAttention
 from ClipAI.core.ports import ApplicationView, OperationTracker, UserNotifier, VoiceCaptureContextReader, WorkflowAttentionPresenter, WorkflowContextReader
 from ClipAI.core.state import CancellationToken, SessionSnapshot, SessionStatus
 from ClipAI.core.voice import PopupDictationTarget, VoiceCaptureAdmission, VoiceCaptureIntent, VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget, VoiceOrigin
@@ -515,8 +515,17 @@ class WorkflowRuntimeModule:
             self._foreground_context(),
             action.external_fallback,
         )
-        if target.document is None and action.input_mode == "selection_or_clipboard" and self._input_resolver is not None:
-            target = replace(target, selection_request=self._input_resolver.begin_selection())
+        action_ref = EntryActionRef(action.id, command.press_type)
+        insert_ocr = direct and action_ref in OCR_INSERTION_ACTIONS
+        if target.document is None and self._input_resolver is not None:
+            if insert_ocr:
+                sequence = self._input_resolver.clipboard_image_sequence()
+                target = replace(
+                    target, clipboard_image_sequence=sequence,
+                    selection_request=self._input_resolver.begin_selection(),
+                )
+            elif action.input_mode == "selection_or_clipboard":
+                target = replace(target, selection_request=self._input_resolver.begin_selection())
         projection_prepared = False
         focus_handoff_failed = False
 
@@ -626,12 +635,13 @@ class WorkflowRuntimeModule:
         if direct and self._direct_output is not None:
             intent = bind_english_paste(
                 invocation.invocation_id, target, self._direct_output.current_paste_target, self._read_direct_selection,
+                action=action_ref,
             )
             if controller.snapshot.pinned or contextual:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "目前使用既有 Pop-up，已保留預覽。")
             elif focus_handoff_failed:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "無法將焦點交回原欄位，已改為預覽。")
-            intent = replace(intent, action=EntryActionRef(action.id, command.press_type))
+            intent = replace(intent, action=action_ref)
             if target.document is None:
                 captured = intent.captured_native_input()
                 if captured is not None:

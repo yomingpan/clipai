@@ -1,7 +1,7 @@
 from ClipAI.app.config_loader import load_config_bundle
 import pytest
 
-from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, EntryActionRef, EntryInputSourcePreview
+from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, EntryActionRef, EntryInputSourcePreview
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.entry_panel import EntryPanelCandidate, EntryPanelCatalog, EntryPanelCategory, EntryPanelCoordinator
 
@@ -84,7 +84,7 @@ def test_categories_show_every_action_with_stable_flagship_slots(slot, category,
     assert tuple(option.slot for option in scene.options) == (1, 2, 3, 4) + (None,) * (count - 4)
     assert scene.options[0].action.action_id == first
     assert all(
-        option.opens_preview == (option.action in DIRECT_REPLACEMENT_ACTIONS)
+        option.opens_preview == (option.action in DIRECT_OUTPUT_ACTIONS)
         for option in scene.options
     )
     assert scene.options[4].action.action_id == fifth

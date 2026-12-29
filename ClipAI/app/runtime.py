@@ -12,7 +12,7 @@ from ClipAI.core.models import SelectionSource, ShortcutPressId
 from ClipAI.core.state import CancellationToken
 from ClipAI.core.models import InlineOrigin, WorkflowOrigin
 from ClipAI.services.english_direct_paste import english_shortcut
-from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef
+from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import cast
@@ -320,7 +320,7 @@ class AppRuntime:
                 if resolved is not None:
                     action = EntryActionRef(resolved.action_id, resolved.press_type) if isinstance(resolved, StartAction) else None
                     if (
-                        isinstance(resolved, StartAction) and action in DIRECT_REPLACEMENT_ACTIONS
+                        isinstance(resolved, StartAction) and action in DIRECT_OUTPUT_ACTIONS
                         and resolved.result_route in (None, "popup")
                         and self._user_preferences_module.direct_paste_for(action)
                         and (action != ENGLISH_TRANSLATION or english_shortcut(

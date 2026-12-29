@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION, EntryInputPreparationPhase
+from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, ENGLISH_TRANSLATION, EntryInputPreparationPhase
 from ClipAI.core.models import EntryActionRef, EntryInputSourcePreview, EntryPanelDecision, EntryPanelDensity, EntryPanelOption, EntryPanelSnapshot
 from ClipAI.services.action_catalog import ActionCatalog
 
@@ -381,15 +381,15 @@ class EntryPanelCoordinator:
             disabled_reason=reason,
             long_action=candidate.long_action,
             long_label=candidate.long_label,
-            opens_preview=candidate.action in DIRECT_REPLACEMENT_ACTIONS,
-            can_set_direct_paste=candidate.action in DIRECT_REPLACEMENT_ACTIONS,
+            opens_preview=candidate.action in DIRECT_OUTPUT_ACTIONS,
+            can_set_direct_paste=candidate.action in DIRECT_OUTPUT_ACTIONS,
             direct_paste_enabled=self.direct_paste_for(candidate.action),
-            long_direct_paste_available=candidate.long_action in DIRECT_REPLACEMENT_ACTIONS,
+            long_direct_paste_available=candidate.long_action in DIRECT_OUTPUT_ACTIONS,
             long_direct_paste_enabled=self.direct_paste_for(candidate.long_action),
         )
 
     def direct_paste_for(self, action: EntryActionRef | None) -> bool:
-        if action is None or action not in DIRECT_REPLACEMENT_ACTIONS:
+        if action is None or action not in DIRECT_OUTPUT_ACTIONS:
             return False
         return self._direct_paste_preference(action) or (action == ENGLISH_TRANSLATION and self._english_direct_paste())
 

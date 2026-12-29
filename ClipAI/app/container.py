@@ -285,7 +285,7 @@ def build_runtime(
     )
     paste_targets = PasteTargetCoordinator(view)
     supervisor = TaskSupervisor(bundle.runtime.maintenance_workers)
-    input_resolver = InputResolver(clipboard, selection_reader)
+    input_resolver = InputResolver(clipboard, selection_reader, clipboard_sequence=clipboard.sequence_number)
     execute_action = ActionExecutor(
         input_resolver=input_resolver,
         prompt_builder=PromptBuilder(bundle.app.system_prompt, bundle.output_profiles),

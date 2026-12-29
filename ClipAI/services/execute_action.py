@@ -90,7 +90,13 @@ class ActionExecutor:
             if self._fail_workflow_if_not_ready(workflow, invocation.invocation_id, binding):
                 return
             document = invocation.input_target.document
-            if document is None and invocation.result_route != "speech":
+            if document is None and invocation.input_target.clipboard_image_sequence is not None:
+                sequence = invocation.input_target.clipboard_image_sequence
+                document = await self._run_blocking(
+                    f"input:{invocation.invocation_id}",
+                    lambda: self._input_resolver.resolve_frozen_clipboard_image(sequence),
+                )
+            elif document is None and invocation.result_route != "speech":
                 prepared = await self._run_blocking(
                     f"input:{invocation.invocation_id}",
                     lambda: self._input_resolver.prepare_input(

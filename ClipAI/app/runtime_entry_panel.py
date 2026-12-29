@@ -385,20 +385,25 @@ class EntryPanelRuntimeModule:
                 selection_request=self._source.selection_request if self._source is not None else None,
                 prepared_direct_paste=(
                     self._prepared_input.direct_paste
-                    if document.source == "selection" and self._prepared_input.direct_paste is not None
+                    if document.source in {"selection", "screenshot"} and self._prepared_input.direct_paste is not None
                     else DirectPastePreparation()
                 ),
             )
 
         def register_handoff(workflow_id: str) -> bool | None:
             proof = target.prepared_direct_paste.selection if target.prepared_direct_paste is not None else None
-            if proof is not None and self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
+            eligible = proof is not None and (
+                document.source == "selection" and bool(proof.text)
+                or document.source == "screenshot" and proof.method == "native_edit"
+                and proof.start == proof.end and not proof.text
+            )
+            if eligible and proof is not None and self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
                 return True
             self._presenter.transition_entry_panel_to_popup(
                 current.panel_id,
                 workflow_id,
             )
-            return False if proof is not None else None
+            return False if eligible else None
 
         admission = self._workflows.start_action(
             action.action_id,
@@ -644,7 +649,8 @@ class EntryPanelRuntimeModule:
                     reader = self._read_direct_selection
                     if (
                         reader is not None and request is not None and request.source is not None
-                        and prepared.selection_document is not None and not cancellation.is_cancelled
+                        and (prepared.selection_document is not None or prepared.clipboard_image is not None)
+                        and not cancellation.is_cancelled
                     ):
                         prepared = replace(prepared, direct_paste=prepare_direct_paste(request.source, reader))
                     self._enqueue(EntryPanelInputPreparationCompleted(

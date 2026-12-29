@@ -6,7 +6,7 @@ import threading
 from typing import Literal
 
 from ClipAI.core.models import POPUP_OPACITY_PRESETS, EntryPanelDensity, GuidancePreferences, InlineInputMode, InlineInputModeState, PopupOpacityState, SpeechSpeed, SpeechSpeedState, UserPreferences, VoiceLanguagePreference, VoicePreferencesState
-from ClipAI.core.models import DIRECT_REPLACEMENT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef, ShortcutOutputSettingsState
+from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef, ShortcutOutputSettingsState
 from ClipAI.core.ports import UserPreferencesStore
 
 
@@ -199,7 +199,7 @@ class UserPreferencesCoordinator:
         if action == ENGLISH_TRANSLATION:
             return self.begin_english_direct_paste(enabled, operation_id)
         with self._lock:
-            if action not in DIRECT_REPLACEMENT_ACTIONS or type(enabled) is not bool or enabled == self.direct_paste_for(action):
+            if action not in DIRECT_OUTPUT_ACTIONS or type(enabled) is not bool or enabled == self.direct_paste_for(action):
                 return self._update(ignored=True)
             return self._begin(UserPreferencesWork(operation_id, "action_direct_paste", enabled=enabled, action=action))
 

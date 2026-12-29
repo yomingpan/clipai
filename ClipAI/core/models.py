@@ -127,7 +127,11 @@ class ActionStartAdmission:
 
 
 ENGLISH_TRANSLATION = EntryActionRef("translate_to_english", "short")
-DIRECT_REPLACEMENT_ACTIONS = frozenset({
+OCR_INSERTION_ACTIONS = frozenset({
+    EntryActionRef("extract_screenshot_text", "short"),
+    EntryActionRef("extract_screenshot_text", "long"),
+})
+DIRECT_OUTPUT_ACTIONS = OCR_INSERTION_ACTIONS | frozenset({
     ENGLISH_TRANSLATION,
     EntryActionRef("translate_to_english", "long"),
     EntryActionRef("translate_to_traditional_chinese", "short"),
@@ -625,6 +629,7 @@ class InputTarget:
     document: InputDocument | None = None
     selection_request: SelectionCaptureRequest | None = None
     prepared_direct_paste: DirectPastePreparation | None = field(default=None, repr=False)
+    clipboard_image_sequence: int | None = None
 
 
 @dataclass(frozen=True)
