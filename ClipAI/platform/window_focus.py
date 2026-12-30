@@ -7,7 +7,7 @@ import os
 import threading
 from typing import Any
 
-from ClipAI.core.models import PasteTarget
+from ClipAI.core.models import ExternalWindowRef, PasteTarget
 from ClipAI.platform.win32_api import WinEventProc, configure_win32_api
 
 
@@ -76,6 +76,21 @@ class WindowsForegroundWindowMonitor:
             and current.external_focus_epoch == expected.external_focus_epoch
             and current.window_token == expected.window_token and current.process_id == expected.process_id
         )
+
+    def confirm_external_source(self, source: ExternalWindowRef) -> PasteTarget | None:
+        """Bind a frozen editor to the current foreground without waiting for WinEvent."""
+        try:
+            handle = int(self._user32.GetForegroundWindow())
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+        if not handle or source.window_token != f"hwnd:{handle:x}":
+            return None
+        current = self.latest_external_target
+        if current is None or current.window_token != source.window_token or current.process_id != source.process_id:
+            current = self._observe(handle)
+        if current is None or current.process_id != source.process_id:
+            return None
+        return current
 
     def capture_foreground_target(self) -> PasteTarget | None:
         """Capture the external foreground target at an explicit user intent."""

@@ -318,13 +318,10 @@ def build_runtime(
             return ShortcutDirectOrigin(None)
         if not any(ref.action_id == action_id for ref in DIRECT_OUTPUT_ACTIONS):
             return None
-        observed = foreground_monitor.latest_external_target
         source = editor if editor is not None else capture_windows_source()
-        if (source is None or observed is None or source.window.window_token != observed.window_token
-                or source.window.process_id != observed.process_id):
-            source = None
-        else:
-            source = SelectionSource(observed.external_ref, source.focus_token)
+        if source is not None:
+            observed = foreground_monitor.confirm_external_source(source.window)
+            source = SelectionSource(observed.external_ref, source.focus_token) if observed is not None else None
         sequence = (
             input_resolver.clipboard_image_sequence()
             if any(ref.action_id == action_id for ref in OCR_INSERTION_ACTIONS) else None
