@@ -768,6 +768,7 @@ class UnifiedEntryPanelDialog:
             tk.Misc.configure(more_output, takefocus=1)
             for key in ("<Return>", "<space>"):
                 tk.Misc.bind(more_output, key, open_output_with_key, add="+")
+                more_output.bind(key, open_output_with_key, add="+")
             tooltip = _Tooltip(more_output, "輸出選項", self._schedule_lifecycle)
             more_output.bind("<Destroy>", tooltip._hide, add="+")
         tile_tooltip = None
@@ -1044,7 +1045,7 @@ class UnifiedEntryPanelDialog:
         width = max(140, font.measure("✓  長按 直接貼上") + 24)
 
         def choose(action: EntryActionRef, direct: bool, selected: bool) -> None:
-            anchor.focus_set()
+            tk.Misc.focus_set(anchor)
             self._close_output_menu()
             if not selected:
                 self._intent.set_action_output(action, direct)
@@ -1072,7 +1073,7 @@ class UnifiedEntryPanelDialog:
                 buttons.append(button)
 
         def move(button: ctk.CTkButton, delta: int) -> str:
-            buttons[(buttons.index(button) + delta) % len(buttons)].focus_set()
+            tk.Misc.focus_set(buttons[(buttons.index(button) + delta) % len(buttons)])
             return "break"
 
         def invoke(button: ctk.CTkButton) -> str:
@@ -1080,7 +1081,7 @@ class UnifiedEntryPanelDialog:
             return "break"
 
         def dismiss(_event=None) -> str:
-            anchor.focus_set()
+            tk.Misc.focus_set(anchor)
             self._close_output_menu()
             return "break"
 
@@ -1108,7 +1109,8 @@ class UnifiedEntryPanelDialog:
         top = below if below + height <= self._shell.winfo_height() else y - height
         tk.Place.place(menu, x=max(0, x), y=max(0, top))
         menu.lift()
-        buttons[0].focus_set()
+        # CTkButton.focus_set delegates to its label, outside the bindings above.
+        tk.Misc.focus_set(buttons[0])
 
     def _on_output_menu_pointer_press(self, event) -> None:
         if getattr(self, "_output_menu", None) is None or self._option_menu_for(event.widget) is not None:

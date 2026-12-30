@@ -173,21 +173,52 @@ def test_panel_dialog_builds_and_closes_cleanly(monkeypatch) -> None:
         )
         assert int(tk.Misc.cget(more, "takefocus")) == 1
         before = len(commands)
-        menus = []
-        monkeypatch.setattr(tk.Menu, "tk_popup", lambda menu, *_coords: menus.append(menu))
+        bounds = host.current_bounds()
         more.focus_set()
         more.event_generate("<Return>")
         master.update()
         assert len(commands) == before
-        assert len(menus) == 1
-        assert menus[0].entrycget(0, "label") == "✓ 短按 預覽"
-        assert menus[0].entrycget(1, "label") == "短按 直接貼上"
-        menus[0].invoke(1)
+        menu = dialog._output_menu
+        assert menu is not None
+        assert menu.winfo_toplevel() is host.window
+        assert host.current_bounds() == bounds
+        buttons = [child for child in menu.winfo_children() if isinstance(child, ctk.CTkButton)]
+        assert [button.cget("text").strip() for button in buttons] == [
+            "✓  短按 預覽", "短按 直接貼上", "✓  長按 預覽", "長按 直接貼上",
+        ]
+        dual_width = menu.winfo_width()
+        buttons[0].event_generate("<Down>")
+        master.update()
+        assert host.window.focus_get() is buttons[1]
+        buttons[1].event_generate("<Return>")
+        master.update()
+        assert dialog._output_menu is None
         from ClipAI.core.commands import SetActionDirectPaste
 
         assert isinstance(commands[-1], SetActionDirectPaste)
         assert commands[-1].action == EntryActionRef("translate_to_english", "short")
         assert commands[-1].enabled
+
+        single_option = replace(
+            write_scene.options[0], long_action=None, long_label="", long_direct_paste_available=False,
+        )
+        dialog.apply(replace(write_scene, options=(single_option,)))
+        master.update()
+        more = next(
+            child for child in dialog._option_buttons[0].winfo_children()
+            if isinstance(child, ctk.CTkButton) and child.cget("text") == "⋯"
+        )
+        more.invoke()
+        master.update()
+        menu = dialog._output_menu
+        assert menu is not None
+        buttons = [child for child in menu.winfo_children() if isinstance(child, ctk.CTkButton)]
+        assert len(buttons) == 2
+        assert menu.winfo_width() == dual_width
+        buttons[0].event_generate("<Escape>")
+        master.update()
+        assert dialog._output_menu is None
+        assert host.current_bounds() == bounds
 
         recent_translation = panel.open("panel-1", recent=(EntryActionRef("translate_to_english", "short"),))
         dialog.apply(recent_translation)
