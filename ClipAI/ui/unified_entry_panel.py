@@ -153,6 +153,7 @@ class UnifiedEntryPanelDialog:
         self._body_render_key: tuple[object, ...] | None = None
         self._message_label: ctk.CTkLabel | None = None
         self._message_row = 0
+        self._output_menu: ctk.CTkFrame | None = None
         self._primary_surface_host = primary_surface_host
         self._primary_surface_lease = primary_surface_lease
         if primary_surface_host is None or primary_surface_lease is None:
@@ -170,6 +171,7 @@ class UnifiedEntryPanelDialog:
         self._window.bind("<KeyPress>", self._on_key, add="+")
         self._window.bind("<KeyRelease>", self._on_key_release, add="+")
         self._window.bind("<FocusOut>", self._on_focus_out, add="+")
+        self._window.bind("<ButtonPress-1>", self._on_output_menu_pointer_press, add="+")
         self._window.bind("<Return>", self._on_enter, add="+")
         self._window.bind("<Down>", lambda event: self._move_focus(event, True), add="+")
         self._window.bind("<Up>", lambda event: self._move_focus(event, False), add="+")
@@ -389,6 +391,7 @@ class UnifiedEntryPanelDialog:
 
     def close(self) -> None:
         self._cancel_key_hold()
+        self._close_output_menu()
         self._density_tooltip._hide()
         self._escape_tooltip._hide()
         self._schedule_lifecycle.cancel_scheduled()
@@ -437,6 +440,7 @@ class UnifiedEntryPanelDialog:
 
     def _rebuild_body(self, snapshot: EntryPanelSnapshot) -> None:
         self._cancel_key_hold()
+        self._close_output_menu()
         self._hold_controllers.clear()
         self._message_label = None
         for child in self._body.winfo_children():
@@ -741,41 +745,25 @@ class UnifiedEntryPanelDialog:
                 preview_label.grid(row=0, column=1, padx=(4, 12), pady=7, sticky="ne")
             interactive_widgets.append(preview_label)
         if option.can_set_direct_paste and not recent:
-            output_menu = tk.Menu(card, tearoff=False)
-
             def open_output() -> None:
                 if not latest_option.enabled or latest_option.pending:
                     return
                 self._cancel_key_hold()
-                output_menu.delete(0, "end")
-                def add_modes(action: EntryActionRef, enabled: bool, prefix: str = "") -> None:
-                    for direct, label in ((False, "預覽"), (True, "直接貼上")):
-                        current = direct == enabled
-                        output_menu.add_command(
-                            label=f"{'✓ ' if current else ''}{prefix}{label}",
-                            state="disabled" if current else "normal",
-                            command=lambda direct=direct: self._intent.set_action_output(action, direct),
-                        )
-
-                long_action = latest_option.long_action if latest_option.long_direct_paste_available else None
-                if latest_option.action is not None:
-                    add_modes(latest_option.action, latest_option.direct_paste_enabled, "短按 " if long_action else "")
-                if long_action is not None:
-                    output_menu.add_separator()
-                    add_modes(long_action, latest_option.long_direct_paste_enabled, "長按 ")
-                try:
-                    output_menu.tk_popup(
-                        more_output.winfo_rootx(),
-                        more_output.winfo_rooty() + more_output.winfo_height(),
-                    )
-                finally:
-                    output_menu.grab_release()
+                if self._close_output_menu():
+                    return
+                self._show_output_menu(more_output, latest_option)
 
             def open_output_with_key(_event) -> str:
                 open_output()
                 return "break"
 
-            more_output = ctk.CTkButton(card, text="⋯", command=open_output, width=30, height=24)
+            more_output = ctk.CTkButton(
+                card, text="⋯", command=open_output, width=30, height=24,
+                corner_radius=6, fg_color=_CARD_BACKGROUND,
+                hover_color=_CARD_HOVER_BACKGROUND, text_color=CONTENT_COLOR,
+                border_width=1, border_color=_CARD_BORDER,
+                font=self._option_font(POPUP_FONT_SIZES["interface"]),
+            )
             more_output.grid(row=0, column=2, padx=(0, 9), pady=3, sticky="e")
             tk.Misc.configure(more_output, takefocus=1)
             for key in ("<Return>", "<space>"):
@@ -912,6 +900,12 @@ class UnifiedEntryPanelDialog:
                 preview_label.configure(text="直接貼上" if updated.direct_paste_enabled else "開啟預覽")
             if more_output is not None:
                 available = updated.enabled and not updated.pending
+                mode = "直接貼上" if updated.direct_paste_enabled else "預覽"
+                long_mode = "直接貼上" if updated.long_direct_paste_enabled else "預覽"
+                tooltip.set_text(
+                    f"短按：{mode} · 長按：{long_mode}"
+                    if updated.long_direct_paste_available else f"輸出：{mode}"
+                )
                 more_output.configure(state="normal" if available else "disabled")
                 tk.Misc.configure(more_output, takefocus=int(available))
             if recent:
@@ -1025,6 +1019,115 @@ class UnifiedEntryPanelDialog:
         update(option)
         return card
 
+    def _close_output_menu(self) -> bool:
+        menu = getattr(self, "_output_menu", None)
+        if menu is None:
+            return False
+        self._output_menu = None
+        self._output_menu_anchor = None
+        menu.destroy()
+        return True
+
+    def _show_output_menu(self, anchor: ctk.CTkButton, option: EntryPanelOption) -> None:
+        self._output_menu_anchor = anchor
+        menu = self._output_menu = ctk.CTkFrame(
+            self._shell, corner_radius=9, border_width=1,
+            border_color=_CARD_BORDER, fg_color=_CARD_BACKGROUND,
+        )
+        menu.grid_columnconfigure(0, weight=1)
+        long_action = option.long_action if option.long_direct_paste_available else None
+        groups = [(option.action, option.direct_paste_enabled, "短按 " if long_action else "")]
+        if long_action is not None:
+            groups.append((long_action, option.long_direct_paste_enabled, "長按 "))
+        buttons = []
+        font = self._option_font(POPUP_FONT_SIZES["interface"])
+        width = max(140, font.measure("✓  長按 直接貼上") + 24)
+
+        def choose(action: EntryActionRef, direct: bool, selected: bool) -> None:
+            anchor.focus_set()
+            self._close_output_menu()
+            if not selected:
+                self._intent.set_action_output(action, direct)
+
+        for action, enabled, prefix in groups:
+            if action is None:
+                continue
+            for direct, label in ((False, "預覽"), (True, "直接貼上")):
+                selected = direct == enabled
+                button = ctk.CTkButton(
+                    menu, width=width, height=30, anchor="w", corner_radius=6,
+                    text=f"{'✓' if selected else ' '}  {prefix}{label}", font=font,
+                    fg_color=_CARD_HOVER_BACKGROUND if selected else _CARD_BACKGROUND,
+                    hover_color=_CARD_HOVER_BACKGROUND, text_color=CONTENT_COLOR,
+                    border_width=1 if selected else 0, border_color=ACTION_COLOR,
+                    command=lambda a=action, d=direct, c=selected: choose(a, d, c),
+                )
+                button.grid(row=len(buttons), column=0, sticky="ew", padx=5, pady=2)
+                tk.Misc.configure(button, takefocus=1)
+                tk.Misc.bind(button, "<FocusIn>", lambda _e, b=button: b.configure(border_width=1))
+                tk.Misc.bind(
+                    button, "<FocusOut>",
+                    lambda _e, b=button, current=selected: b.configure(border_width=int(current)),
+                )
+                buttons.append(button)
+
+        def move(button: ctk.CTkButton, delta: int) -> str:
+            buttons[(buttons.index(button) + delta) % len(buttons)].focus_set()
+            return "break"
+
+        def invoke(button: ctk.CTkButton) -> str:
+            button.invoke()
+            return "break"
+
+        def dismiss(_event=None) -> str:
+            anchor.focus_set()
+            self._close_output_menu()
+            return "break"
+
+        def close_if_focus_left() -> None:
+            if self._output_menu is menu and self._option_menu_for(menu.focus_get()) is not menu:
+                self._close_output_menu()
+
+        for button in buttons:
+            for key, delta in (("<Up>", -1), ("<Down>", 1), ("<Shift-Tab>", -1), ("<Tab>", 1)):
+                tk.Misc.bind(button, key, lambda _e, b=button, d=delta: move(b, d))
+            for key in ("<Return>", "<space>"):
+                tk.Misc.bind(button, key, lambda _e, b=button: invoke(b))
+            tk.Misc.bind(button, "<Escape>", dismiss)
+            tk.Misc.bind(
+                button, "<FocusOut>",
+                lambda _e: self._schedule_lifecycle.schedule(0, close_if_focus_left),
+                add="+",
+            )
+
+        menu.update_idletasks()
+        x = anchor.winfo_rootx() + anchor.winfo_width() - self._shell.winfo_rootx() - menu.winfo_reqwidth()
+        y = anchor.winfo_rooty() - self._shell.winfo_rooty()
+        below = y + anchor.winfo_height()
+        height = menu.winfo_reqheight()
+        top = below if below + height <= self._shell.winfo_height() else y - height
+        tk.Place.place(menu, x=max(0, x), y=max(0, top))
+        menu.lift()
+        buttons[0].focus_set()
+
+    def _on_output_menu_pointer_press(self, event) -> None:
+        if getattr(self, "_output_menu", None) is None or self._option_menu_for(event.widget) is not None:
+            return
+        widget = event.widget
+        while widget is not None:
+            if widget is self._output_menu_anchor:
+                return
+            widget = widget.master
+        self._close_output_menu()
+
+    def _option_menu_for(self, widget):
+        menu = getattr(self, "_output_menu", None)
+        while widget is not None:
+            if widget is menu:
+                return menu
+            widget = widget.master
+        return None
+
     def _update_option_cards(
         self,
         options: tuple[EntryPanelOption, ...],
@@ -1076,6 +1179,8 @@ class UnifiedEntryPanelDialog:
     def _on_key(self, event) -> str | None:
         if not self.is_primary_content_mounted():
             return None
+        if self._option_menu_for(getattr(event, "widget", None)) is not None:
+            return "break"
         if getattr(event, "keysym", "") in {"Tab", "ISO_Left_Tab", "Up", "Down"}:
             self._keyboard_navigation_active = True
         digit = self._event_digit(event)
