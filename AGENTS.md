@@ -77,3 +77,14 @@ unless the user explicitly asks for implementation.
 3. Run targeted tests, architecture tests, the unit suite, and an integration smoke test in proportion to the change risk.
 4. Search imports, tests, config, scripts, and docs before removing or renaming a public surface.
 5. Before committing, inspect `git diff --cached` and use a scoped commit prefix such as `feat:`, `fix:`, `refactor:`, `test:`, or `docs:`.
+
+## 研發與驗收準則
+
+- **模型與成本**：工具可選擇模型時，依使用者指定。未指定時預設用 GPT-6.2 Sol，取代成本較高的 GPT-6.3 Astra。先讀既有設計、測試與量測證據，定位瓶頸後再動手。可用確定性腳本、自動化測試或 benchmark 判斷的工作，交給工具執行。
+- **驗收**：先把使用者意圖寫成可觀察的驗收條件，從實際使用入口驗證。依變更風險檢查速度、可靠性、結果完整性及回歸，同條件比較基準，清楚區分模擬與實測。安全是硬門檻，單項分數提升不能抵銷。保護既有功能、快捷鍵與 UI，必要時依上文做架構診斷。
+- **節奏**：同類小改整批驗證，按可獨立驗收的階段提交，有實質里程碑再簡短回報。預留最後測試、提交與交付所需額度。達到合理品質或預算接近上限時收尾。
+- **產品品味與安全**：少字、就地操作、可預期、視覺一致且流暢。成功時避免額外打擾，控制權始終留給使用者。直接貼上須確認原目標與選文或游標，且可在原 App 一次復原。無法確認時退回預覽並簡述原因。禁止搶焦點或背景暗貼，保護原剪貼簿及後來複製的內容，讓最新意圖優先。敏感欄位禁止擷取、傳送與貼上。只填入，不送出。沿用 [產品哲學](docs/Product_philosophy.md) 與 [貼上焦點規格](docs/specs/paste-target-focus-adr.md)。
+
+### 選用方法：小步演化
+
+當有多個可比較的解法且值得實驗時，只產生少量有明確差異的小改候選，避免大規模重寫。先用測試與量測篩掉不合格者，只把高價值候選、例外與必要摘要交回 AI，再小步迭代。保留最佳基準與回退點。
