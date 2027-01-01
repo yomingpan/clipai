@@ -53,6 +53,9 @@ class WindowsClipboardSnapshot:
 
 class SystemClipboard:
     def snapshot(self) -> WindowsClipboardSnapshot:
+        return _snapshot_native_formats()[0]
+
+    def snapshot_with_sequence(self) -> tuple[WindowsClipboardSnapshot, int]:
         return _snapshot_native_formats()
 
     def sequence_number(self) -> int:
@@ -100,7 +103,7 @@ class SystemClipboard:
         _replace_clipboard(_transient_text_snapshot(text))
 
 
-def _snapshot_native_formats() -> WindowsClipboardSnapshot:
+def _snapshot_native_formats() -> tuple[WindowsClipboardSnapshot, int]:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     _configure_clipboard_functions(user32, kernel32)
@@ -135,9 +138,10 @@ def _snapshot_native_formats() -> WindowsClipboardSnapshot:
                 formats.append(_ClipboardFormatSnapshot(format_id, ctypes.string_at(pointer, size)))
             finally:
                 kernel32.GlobalUnlock(handle)
+        sequence = int(user32.GetClipboardSequenceNumber())
     finally:
         user32.CloseClipboard()
-    return WindowsClipboardSnapshot(tuple(formats))
+    return WindowsClipboardSnapshot(tuple(formats)), sequence
 
 
 def _is_hglobal_clipboard_format(format_id: int) -> bool:

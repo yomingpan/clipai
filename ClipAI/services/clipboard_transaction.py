@@ -55,10 +55,16 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                 )
                 return TemporaryTextResult(cancelled=True)
             try:
-                original_sequence = self._clipboard.sequence_number()
+                paired_snapshot = getattr(self._clipboard, "snapshot_with_sequence", None)
+                if guarded_work is not None and paired_snapshot is not None:
+                    # Reading delayed formats can advance the sequence during the
+                    # snapshot itself. Use the sequence of the locked snapshot.
+                    original, original_sequence = paired_snapshot()
+                else:
+                    original_sequence = self._clipboard.sequence_number()
+                    original = self._clipboard.snapshot()
                 if original_sequence <= 0:
                     raise OSError("Clipboard sequence tracking is unavailable.")
-                original = self._clipboard.snapshot()
             except Exception as exc:
                 logger.warning(
                     "Clipboard transaction trace stage=snapshot_failed operation_id=%s error_type=%s",
