@@ -38,3 +38,14 @@ def test_fixture_uses_one_paste_only_when_original_selection_is_confirmed(monkey
         with pytest.raises(PasteFailure):
             fixture.dispatch(proof, request, token, lambda: case != "clipboard")
         assert sends == []
+
+
+@pytest.mark.parametrize(("suffix", "shape"), [
+    ("", "exact"), ("\r", "cr"), ("\n", "lf"),
+    ("\r\n", "crlf"), ("\u2029", "paragraph_mark"),
+    (" ", "other"), ("\r\nX", "other"), ("\n\n", "other"),
+])
+def test_fixture_shape_only_recognizes_exact_diagnostic_variants(suffix, shape):
+    from ClipAI.platform.uia_fixture_paste import _FIXTURE, fixture_shape
+
+    assert fixture_shape(_FIXTURE + suffix) == shape

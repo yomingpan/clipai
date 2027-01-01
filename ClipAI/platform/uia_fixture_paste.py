@@ -15,6 +15,19 @@ _FIXTURE = "\u65e9\u5b89\u3002"
 trial_diagnostics_enabled = False
 
 
+def fixture_shape(text: str) -> str:
+    if text == _FIXTURE:
+        return "exact"
+    for suffix, code in (("\r\n", "crlf"), ("\r", "cr"), ("\n", "lf"), ("\u2029", "paragraph_mark")):
+        if text == _FIXTURE + suffix:
+            return code
+    if text in {_FIXTURE[:-1] + ".", _FIXTURE[:-1] + "\uff0e"}:
+        return "alternate_period"
+    if text == _FIXTURE[:-1]:
+        return "missing_period"
+    return "other"
+
+
 def trial_trace(code: str) -> None:
     """Emit fixed diagnostic codes only for attended trials."""
     if trial_diagnostics_enabled and sys.stderr is not None:
@@ -66,8 +79,14 @@ class UiaFixturePaste:
         if any(selected.CompareEndpoints(end, document, end) != 0 for end in (Endpoint.Start, Endpoint.End)):
             trial_trace("selection_not_entire_document")
             return None
-        if selected.GetText(len(_FIXTURE) + 1) != _FIXTURE:
-            trial_trace("fixture_text_mismatch")
+        # Include a sentinel beyond the longest recognized variant so a
+        # truncated prefix cannot be diagnosed as an exact match.
+        limit = len(_FIXTURE) + 3
+        selected_shape = fixture_shape(selected.GetText(limit))
+        document_shape = fixture_shape(document.GetText(limit))
+        if selected_shape != "exact" or document_shape != "exact":
+            trial_trace(f"fixture_selection_{selected_shape}")
+            trial_trace(f"fixture_document_{document_shape}")
             return None
         identity = tuple(element.GetRuntimeId())
         if (not identity or capture_windows_source(source.window) != source
