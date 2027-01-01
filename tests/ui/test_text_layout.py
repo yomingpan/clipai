@@ -5,6 +5,16 @@ import random
 import pytest
 
 
+def test_ascii_display_breaks_match_the_general_boundary_policy():
+    from ClipAI.ui.text_layout import DISPLAY_BREAK_HINT, add_display_break_hints, display_break_opportunity
+
+    ascii_chars = tuple(chr(code) for code in range(128))
+    for left in ascii_chars:
+        for right in ascii_chars:
+            hint = DISPLAY_BREAK_HINT if display_break_opportunity(left, right) else ""
+            assert add_display_break_hints(left + right) == left + hint + right
+
+
 @pytest.mark.parametrize("title", ["中文標題非常長" * 10, "日本語の長いタイトル" * 10, "A very long English title " * 10])
 def test_recent_tile_title_has_two_bounded_lines_with_ellipsis(title):
     from ClipAI.ui.text_layout import fit_tile_title

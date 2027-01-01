@@ -14,6 +14,15 @@ _ASCII_TOKEN = frozenset("._-:/?&=#%@+~")
 _OPENING_PUNCTUATION = frozenset("([{<（〔［｛〈《「『【〖")
 _CLOSING_PUNCTUATION = frozenset(")]}>）〕］｝〉》」』、】【〗、，。！？；：")
 _LATIN_ISLAND = re.compile(r"[A-Za-z0-9]+(?:[ \t]+[A-Za-z0-9]+)*")
+_ASCII_OPENING = re.escape("".join(sorted(char for char in _OPENING_PUNCTUATION if char.isascii())) + "\n")
+_ASCII_CLOSING = re.escape("".join(sorted(char for char in _CLOSING_PUNCTUATION if char.isascii())) + "\n")
+_ASCII_TOKEN_CLASS = "A-Za-z0-9" + re.escape("".join(sorted(_ASCII_TOKEN)))
+# An interior ASCII boundary may break unless it touches prohibited
+# punctuation, a newline, or the interior of a token.
+_ASCII_BREAK = re.compile(
+    rf"(?<=[^{_ASCII_OPENING}])(?=[^{_ASCII_CLOSING}])"
+    rf"(?!(?<=[{_ASCII_TOKEN_CLASS}])(?=[{_ASCII_TOKEN_CLASS}]))"
+)
 
 
 def fit_tile_title(text: str, *, width: float, measure: Callable[[str], float]) -> str:
@@ -117,6 +126,8 @@ def strip_display_break_hint_boundaries(
 
 def add_display_break_hints(text: str) -> str:
     """Add reversible Tk break opportunities without changing semantic text."""
+    if text.isascii():
+        return _ASCII_BREAK.sub(DISPLAY_BREAK_HINT, text)
     canonical = strip_display_break_hints(text)
     protected_spaces = _embedded_latin_space_boundaries(canonical)
     rendered: list[str] = []
