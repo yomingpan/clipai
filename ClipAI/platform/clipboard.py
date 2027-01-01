@@ -88,16 +88,17 @@ class SystemClipboard:
         _replace_clipboard(_text_snapshot(text, private=False))
 
     def write_transient_if_unchanged(self, text: str, expected_sequence: int) -> int:
-        snapshot = _transient_text_snapshot(text)
-        user32 = ctypes.windll.user32
-        marker_format = int(user32.RegisterClipboardFormatW("ClipAI Transient Paste Transaction"))
-        if not marker_format:
-            raise ctypes.WinError()
-        marker = _ClipboardFormatSnapshot(marker_format, uuid4().bytes)
         return _replace_sequence(
-            WindowsClipboardSnapshot((*snapshot.formats, marker)),
-            expected_sequence=expected_sequence, verify_commit=True,
+            _marked_transient_text(text), expected_sequence=expected_sequence, verify_commit=True,
         )
+
+    def stage_guarded_text(self, text: str) -> tuple[WindowsClipboardSnapshot, int]:
+        original: list[WindowsClipboardSnapshot] = []
+        sequence = _replace_sequence(
+            _marked_transient_text(text), expected_sequence=None, verify_commit=True,
+            capture_original=original.append,
+        )
+        return original[0], sequence
 
     def write_transient_text(self, text: str) -> None:
         _replace_clipboard(_transient_text_snapshot(text))
@@ -108,40 +109,53 @@ def _snapshot_native_formats() -> tuple[WindowsClipboardSnapshot, int]:
     kernel32 = ctypes.windll.kernel32
     _configure_clipboard_functions(user32, kernel32)
     _open_clipboard(user32)
-    formats: list[_ClipboardFormatSnapshot] = []
     try:
-        format_ids: list[int] = []
-        format_id = 0
-        while True:
-            format_id = int(user32.EnumClipboardFormats(format_id))
-            if format_id == 0:
-                break
-            format_ids.append(format_id)
-        available = frozenset(format_ids)
-        for format_id in format_ids:
-            if _is_redundant_opaque_format(format_id, available):
-                continue
-            if not _is_hglobal_clipboard_format(format_id):
-                raise InputError(
-                    f"Clipboard format {format_id} cannot be completely preserved safely."
-                )
-            handle = user32.GetClipboardData(format_id)
-            if not handle:
-                raise InputError(f"Clipboard format {format_id} could not be rendered for preservation.")
-            size = int(kernel32.GlobalSize(handle))
-            if size <= 0:
-                raise InputError(f"Clipboard format {format_id} has no preservable global-memory data.")
-            pointer = kernel32.GlobalLock(handle)
-            if not pointer:
-                raise InputError(f"Clipboard format {format_id} could not be locked for preservation.")
-            try:
-                formats.append(_ClipboardFormatSnapshot(format_id, ctypes.string_at(pointer, size)))
-            finally:
-                kernel32.GlobalUnlock(handle)
-        sequence = int(user32.GetClipboardSequenceNumber())
+        return _snapshot_open_clipboard(user32, kernel32)
     finally:
         user32.CloseClipboard()
+
+
+def _snapshot_open_clipboard(user32, kernel32) -> tuple[WindowsClipboardSnapshot, int]:
+    formats: list[_ClipboardFormatSnapshot] = []
+    format_ids: list[int] = []
+    format_id = 0
+    while True:
+        format_id = int(user32.EnumClipboardFormats(format_id))
+        if format_id == 0:
+            break
+        format_ids.append(format_id)
+    available = frozenset(format_ids)
+    for format_id in format_ids:
+        if _is_redundant_opaque_format(format_id, available):
+            continue
+        if not _is_hglobal_clipboard_format(format_id):
+            raise InputError(
+                f"Clipboard format {format_id} cannot be completely preserved safely."
+            )
+        handle = user32.GetClipboardData(format_id)
+        if not handle:
+            raise InputError(f"Clipboard format {format_id} could not be rendered for preservation.")
+        size = int(kernel32.GlobalSize(handle))
+        if size <= 0:
+            raise InputError(f"Clipboard format {format_id} has no preservable global-memory data.")
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            raise InputError(f"Clipboard format {format_id} could not be locked for preservation.")
+        try:
+            formats.append(_ClipboardFormatSnapshot(format_id, ctypes.string_at(pointer, size)))
+        finally:
+            kernel32.GlobalUnlock(handle)
+    sequence = int(user32.GetClipboardSequenceNumber())
     return WindowsClipboardSnapshot(tuple(formats)), sequence
+
+
+def _marked_transient_text(text: str) -> WindowsClipboardSnapshot:
+    snapshot = _transient_text_snapshot(text)
+    marker_format = int(ctypes.windll.user32.RegisterClipboardFormatW("ClipAI Transient Paste Transaction"))
+    if not marker_format:
+        raise ctypes.WinError()
+    marker = _ClipboardFormatSnapshot(marker_format, uuid4().bytes)
+    return WindowsClipboardSnapshot((*snapshot.formats, marker))
 
 
 def _is_hglobal_clipboard_format(format_id: int) -> bool:
@@ -168,6 +182,7 @@ def _replace_clipboard(
 def _replace_sequence(
     snapshot: WindowsClipboardSnapshot, *, expected_sequence: int | None,
     verify_commit: bool = False,
+    capture_original: Callable[[WindowsClipboardSnapshot], None] | None = None,
 ) -> int:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
@@ -178,6 +193,8 @@ def _replace_sequence(
     try:
         if expected_sequence is not None and int(user32.GetClipboardSequenceNumber()) != expected_sequence:
             return 0
+        if capture_original is not None:
+            capture_original(_snapshot_open_clipboard(user32, kernel32)[0])
         handles = [
             (item.format_id, _global_memory(item.data, kernel32))
             for item in snapshot.formats
@@ -188,7 +205,7 @@ def _replace_sequence(
             if not user32.SetClipboardData(clipboard_format, handle):
                 raise ctypes.WinError()
             transferred.add(handle)
-        sequence = int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None else 1
+        sequence = int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None or verify_commit else 1
     finally:
         user32.CloseClipboard()
         for _format, handle in handles:

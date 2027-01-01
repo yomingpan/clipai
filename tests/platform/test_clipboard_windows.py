@@ -297,14 +297,13 @@ def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkey
         _ClipboardFormatSnapshot(13, b"paste"), _ClipboardFormatSnapshot(0xC123, marker_data),
     ))
     clipboard = SystemClipboard()
-    def snapshot_with_sequence():
+    def locked_snapshot(*_):
         nonlocal sequence
         sequence += 1  # delayed rendering under the snapshot lock
         return original, sequence
 
-    monkeypatch.setattr(clipboard, "snapshot_with_sequence", snapshot_with_sequence)
-    monkeypatch.setattr(clipboard, "write_transient_if_unchanged", lambda _, expected:
-                        clipboard_module._replace_sequence(transient, expected_sequence=expected, verify_commit=True))
+    monkeypatch.setattr(clipboard_module, "_snapshot_open_clipboard", locked_snapshot)
+    monkeypatch.setattr(clipboard_module, "_marked_transient_text", lambda _: transient)
 
     def dispatch(owns):
         assert owns()

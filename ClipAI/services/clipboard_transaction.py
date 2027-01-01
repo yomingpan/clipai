@@ -54,60 +54,70 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                     operation_id,
                 )
                 return TemporaryTextResult(cancelled=True)
-            try:
-                paired_snapshot = getattr(self._clipboard, "snapshot_with_sequence", None)
-                if guarded_work is not None and paired_snapshot is not None:
-                    # Reading delayed formats can advance the sequence during the
-                    # snapshot itself. Use the sequence of the locked snapshot.
-                    original, original_sequence = paired_snapshot()
-                else:
-                    original_sequence = self._clipboard.sequence_number()
-                    original = self._clipboard.snapshot()
-                if original_sequence <= 0:
-                    raise OSError("Clipboard sequence tracking is unavailable.")
-            except Exception as exc:
-                logger.warning(
-                    "Clipboard transaction trace stage=snapshot_failed operation_id=%s error_type=%s",
-                    operation_id,
-                    type(exc).__name__,
-                )
-                return TemporaryTextResult(error=_clipboard_failure(exc))
-            logger.info(
-                "Clipboard transaction trace stage=snapshot_complete operation_id=%s",
-                operation_id,
-            )
-            if self._cancelled(cancellation):
-                logger.info(
-                    "Clipboard transaction trace stage=cancelled operation_id=%s checkpoint=after_snapshot",
-                    operation_id,
-                )
-                return TemporaryTextResult(cancelled=True)
-
-            try:
-                if guarded_work is not None:
-                    owned_sequence = self._clipboard.write_transient_if_unchanged(text, original_sequence)
+            atomic_stage = getattr(self._clipboard, "stage_guarded_text", None) if guarded_work is not None else None
+            if atomic_stage is not None:
+                try:
+                    original, owned_sequence = atomic_stage(text)
                     if not owned_sequence:
-                        return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "剪貼簿已變更。"))
-                else:
-                    self._clipboard.write_transient_text(text)
-                    owned_sequence = self._clipboard.sequence_number()
-                if owned_sequence <= 0:
-                    raise OSError("Clipboard sequence tracking was lost after mutation.")
-            except Exception as exc:
-                logger.warning(
-                    "Clipboard transaction trace stage=transient_write_failed operation_id=%s error_type=%s",
+                        return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "Clipboard ownership changed at commit."))
+                except Exception as exc:
+                    logger.warning("Clipboard guarded stage failed: %s", type(exc).__name__)
+                    return TemporaryTextResult(error=_clipboard_failure(exc))
+            if atomic_stage is None:
+                try:
+                    paired_snapshot = getattr(self._clipboard, "snapshot_with_sequence", None)
+                    if guarded_work is not None and paired_snapshot is not None:
+                        # Reading delayed formats can advance the sequence during the
+                        # snapshot itself. Use the sequence of the locked snapshot.
+                        original, original_sequence = paired_snapshot()
+                    else:
+                        original_sequence = self._clipboard.sequence_number()
+                        original = self._clipboard.snapshot()
+                    if original_sequence <= 0:
+                        raise OSError("Clipboard sequence tracking is unavailable.")
+                except Exception as exc:
+                    logger.warning(
+                        "Clipboard transaction trace stage=snapshot_failed operation_id=%s error_type=%s",
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    return TemporaryTextResult(error=_clipboard_failure(exc))
+                logger.info(
+                    "Clipboard transaction trace stage=snapshot_complete operation_id=%s",
                     operation_id,
-                    type(exc).__name__,
                 )
-                return TemporaryTextResult(
-                    error=_clipboard_failure(exc),
-                    cleanup="failed",
+                if self._cancelled(cancellation):
+                    logger.info(
+                        "Clipboard transaction trace stage=cancelled operation_id=%s checkpoint=after_snapshot",
+                        operation_id,
+                    )
+                    return TemporaryTextResult(cancelled=True)
+
+                try:
+                    if guarded_work is not None:
+                        owned_sequence = self._clipboard.write_transient_if_unchanged(text, original_sequence)
+                        if not owned_sequence:
+                            return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "剪貼簿已變更。"))
+                    else:
+                        self._clipboard.write_transient_text(text)
+                        owned_sequence = self._clipboard.sequence_number()
+                    if owned_sequence <= 0:
+                        raise OSError("Clipboard sequence tracking was lost after mutation.")
+                except Exception as exc:
+                    logger.warning(
+                        "Clipboard transaction trace stage=transient_write_failed operation_id=%s error_type=%s",
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    return TemporaryTextResult(
+                        error=_clipboard_failure(exc),
+                        cleanup="failed",
+                    )
+                logger.info(
+                    "Clipboard transaction trace stage=transient_written operation_id=%s owned_sequence=%s",
+                    operation_id,
+                    owned_sequence,
                 )
-            logger.info(
-                "Clipboard transaction trace stage=transient_written operation_id=%s owned_sequence=%s",
-                operation_id,
-                owned_sequence,
-            )
 
             value: ResultT | None = None
             error: Exception | None = None
