@@ -3936,7 +3936,7 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
 
 
 @pytest.mark.parametrize("case", [
-    "direct", "notepad", "other_editor", "native_unconfirmed", "needs_review", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "direct", "uia_fixture", "notepad", "other_editor", "native_unconfirmed", "needs_review", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
     "paragraph", "internal_break",
     "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
     "panel_once", "panel_switched", "panel_handoff_failed",
@@ -3967,6 +3967,8 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         app = "Notepad"
     if panel:
         app = "Notepad"
+    if case == "uia_fixture":
+        app = "SyntheticEditor"
     target = PasteTarget("hwnd:20", 20, app, "", 2, external_focus_epoch=2)
     runtime.enqueue(ExternalForegroundChanged(target))
     source = SelectionSource(target.external_ref, "hwnd:21")
@@ -3978,7 +3980,7 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     proof = DirectSelection(
         source, "test", "doc", 3, 3 + len(phrase), phrase, app.casefold(),
         document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor", "paragraph", "internal_break"} else b"",
-        method="word_range" if app == "WINWORD" else "native_edit",
+        method="uia_fixture" if case == "uia_fixture" else ("word_range" if app == "WINWORD" else "native_edit"),
     )
     capture = Mock(return_value=(
         SelectionCaptureOutcome(status="none") if case == "clipboard"
@@ -3993,6 +3995,14 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     resolver = InputResolver(Mock(read_image=lambda: None, read_text=lambda: "舊剪貼簿"), selection)
     module = runtime._workflow_module
     module._read_direct_selection = None if case == "unverified" else Mock(return_value=None if case == "other_window" else proof)
+    if case == "uia_fixture":
+        coordinator = runtime._result_output_module._paste_operations
+
+        def dispatch_fixture(captured, request, cancellation, owns):
+            assert captured == proof and owns()
+            return coordinator._dispatcher.dispatch(request.operation_id, request.target, cancellation)
+
+        coordinator._uia_fixture_dispatch = dispatch_fixture
     module._input_resolver = resolver
     module._execute_action = ActionExecutor(
         input_resolver=resolver,

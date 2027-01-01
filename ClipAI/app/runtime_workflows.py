@@ -675,6 +675,7 @@ class WorkflowRuntimeModule:
             elif focus_handoff_failed:
                 intent = EnglishPasteIntent(invocation.invocation_id, None, "無法將焦點交回原欄位，已改為預覽。")
             intent = replace(intent, action=action_ref)
+            trial_trace("route_proof_bound" if intent.target is not None else "route_proof_unavailable")
             if target.document is None:
                 captured = intent.captured_native_input()
                 if captured is not None:
@@ -1242,10 +1243,10 @@ class WorkflowRuntimeModule:
                 return workflow_id, record
         return None
 
-    def _preview_direct(self, workflow_id: str, record: _WorkflowRecord, reason: str) -> None:
+    def _preview_direct(self, workflow_id: str, record: _WorkflowRecord, reason: str, *, trial_reason: str) -> None:
         if record.direct is None:
             return
-        trial_trace("workflow_preview")
+        trial_trace(f"workflow_preview_{trial_reason}")
         self._records[workflow_id] = replace(record, direct=None)
         if record.controller.preview_instead_of_paste(record.direct.step_id, reason):
             self._request_attention(workflow_id, reason, duration_ms=6500)
@@ -1266,13 +1267,28 @@ class WorkflowRuntimeModule:
             return
         reason = intent.preview_reason(step, output.current_paste_target)
         if reason or intent.target is None or self._foreground_id != command.workflow_id:
-            self._preview_direct(command.workflow_id, record, reason or "原工作流程已切換，已改為預覽。")
+            if intent.reason:
+                trial_reason = "initial_admission"
+            elif self._foreground_id != command.workflow_id:
+                trial_reason = "superseded"
+            elif intent.target is None or output.current_paste_target != replace(intent.target, direct_selection=None):
+                trial_reason = "target_revalidation"
+            elif step.input_source != "selection":
+                trial_reason = "input_source"
+            elif not step.provider_text_unchanged or step.output_profile != "plain_text":
+                trial_reason = "result_format"
+            elif intent.target.direct_selection and intent.target.direct_selection.text != step.input_text:
+                trial_reason = "input_text_mismatch"
+            else:
+                trial_reason = "result_contract"
+            self._preview_direct(command.workflow_id, record, reason or "原工作流程已切換，已改為預覽。", trial_reason=trial_reason)
             return
+        trial_trace("route_dispatch_requested")
         operation_id = uuid.uuid4().hex
         self._records[command.workflow_id] = replace(record, direct=replace(intent, operation_id=operation_id))
         start = output.paste_english(command.workflow_id, step.step_id, operation_id, intent.replacement_text(step), intent.target)
         if start.failure is not None:
-            self._preview_direct(command.workflow_id, record, f"{start.failure} 已改為預覽。")
+            self._preview_direct(command.workflow_id, record, f"{start.failure} 已改為預覽。", trial_reason="output_admission")
 
     def finish_direct_paste(self, command: PasteOperationCompleted) -> None:
         record = self._records.get(command.workflow_id)
@@ -1281,15 +1297,16 @@ class WorkflowRuntimeModule:
                 or command.origin != WorkflowOrigin(command.workflow_id, record.direct.step_id)):
             return
         outcome = command.outcome
+        trial_trace(f"dispatch_complete_{outcome.state}_{outcome.cleanup}_{outcome.reason or 'none'}")
         if outcome.needs_review:
-            self._preview_direct(command.workflow_id, record, outcome.message)
+            self._preview_direct(command.workflow_id, record, outcome.message, trial_reason="dispatch_review")
             return
         if outcome.delivery == "dispatched_unconfirmed" or outcome.state == "cancelled":
             self._end(command.workflow_id, "release")
             if self._notifier is not None and outcome.state == "cancelled":
                 self._notifier.notify("ClipAI", "已取消貼上。")
             return
-        self._preview_direct(command.workflow_id, record, (outcome.message or "無法確認原欄位。") + " 已改為預覽。")
+        self._preview_direct(command.workflow_id, record, (outcome.message or "無法確認原欄位。") + " 已改為預覽。", trial_reason=f"dispatch_{outcome.reason or outcome.state}")
 
     def _record_accepted_step(self, command: WorkflowStepAccepted) -> None:
         if self._recent_actions is None:
