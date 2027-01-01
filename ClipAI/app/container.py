@@ -274,11 +274,14 @@ def build_runtime(
     native_edit = NativeEditPaste()
     keyboard_output = SystemKeyboardOutput()
     fixture_pid = os.environ.get("CLIPAI_TEST_UNDO_EDITOR_PID", "")
+    from ClipAI.platform import uia_fixture_paste
     fixture = None
+    uia_fixture_paste.trial_diagnostics_enabled = bool(fixture_pid)
     if fixture_pid.isdecimal() and int(fixture_pid) > 0:
-        from ClipAI.platform.uia_fixture_paste import UiaFixturePaste
-
-        fixture = UiaFixturePaste(int(fixture_pid), keyboard_output)
+        fixture = uia_fixture_paste.UiaFixturePaste(int(fixture_pid), keyboard_output)
+        uia_fixture_paste.trial_trace("startup_configured")
+    elif fixture_pid:
+        uia_fixture_paste.trial_trace("startup_invalid_pid")
 
     def read_direct_selection(source: SelectionSource) -> DirectSelection | None:
         app = process_executable_name(source.window.process_id).casefold()
@@ -287,9 +290,16 @@ def build_runtime(
         try:
             return native_edit.capture(source)
         except PasteFailure:
-            if fixture is None or source.window.process_id != fixture.pid:
+            if fixture is None:
                 raise
-            proof = fixture.capture(source)
+            if source.window.process_id != fixture.pid:
+                uia_fixture_paste.trial_trace("configured_pid_does_not_match_source")
+                raise
+            try:
+                proof = fixture.capture(source)
+            except Exception:
+                uia_fixture_paste.trial_trace("capture_uia_error")
+                raise
             if proof is None:
                 raise
             return proof

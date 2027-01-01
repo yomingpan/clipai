@@ -7,6 +7,7 @@ import uuid
 
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
 from ClipAI.core.models import SelectionSource, DirectSelection, WorkflowOrigin
+from ClipAI.platform.uia_fixture_paste import trial_trace
 from ClipAI.services.english_direct_paste import EnglishPasteIntent, bind_english_paste
 from ClipAI.app.provider_execution import ProviderExecutionModule
 from ClipAI.services.voice_capture_admission import VoiceCaptureAdmissionPolicy
@@ -1244,6 +1245,7 @@ class WorkflowRuntimeModule:
     def _preview_direct(self, workflow_id: str, record: _WorkflowRecord, reason: str) -> None:
         if record.direct is None:
             return
+        trial_trace("workflow_preview")
         self._records[workflow_id] = replace(record, direct=None)
         if record.controller.preview_instead_of_paste(record.direct.step_id, reason):
             self._request_attention(workflow_id, reason, duration_ms=6500)

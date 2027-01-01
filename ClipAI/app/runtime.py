@@ -12,6 +12,7 @@ from ClipAI.core.models import SelectionSource, ShortcutPressId
 from ClipAI.core.state import CancellationToken
 from ClipAI.core.models import InlineOrigin, WorkflowOrigin
 from ClipAI.services.english_direct_paste import english_shortcut
+from ClipAI.platform.uia_fixture_paste import trial_trace
 from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, ENGLISH_TRANSLATION, EntryActionRef
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -329,6 +330,9 @@ class AppRuntime:
                         and self._workflow_module.start_focused_result_translation(resolved.action_id, resolved.press_type)
                     ):
                         return
+                    if action == ENGLISH_TRANSLATION:
+                        trial_trace("shortcut_direct_enabled" if self._user_preferences_module.direct_paste_for(action)
+                                    else "shortcut_direct_preference_off")
                     if (
                         isinstance(resolved, StartAction) and action in DIRECT_OUTPUT_ACTIONS
                         and resolved.result_route in (None, "popup")
