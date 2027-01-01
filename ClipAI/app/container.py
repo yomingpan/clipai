@@ -10,7 +10,7 @@ import uuid
 from ClipAI.app.config_schema import ConfigBundle
 from ClipAI.app.application_paths import resolve_runtime_file
 from ClipAI.app.language_pack_bootstrap import ActionLanguageBootstrapResult
-from ClipAI.core.errors import ConfigError
+from ClipAI.core.errors import ConfigError, PasteFailure
 from ClipAI.core.application_paths import ApplicationPaths
 from ClipAI.app.provider_configuration import AppProviderConfigurationBackend, build_provider_snapshot
 from ClipAI.app.provider_execution import ProviderExecutionModule
@@ -272,19 +272,35 @@ def build_runtime(
     )
     word = WordRangePaste(VERIFIED_WORD_BUILDS)
     native_edit = NativeEditPaste()
+    keyboard_output = SystemKeyboardOutput()
+    fixture_pid = os.environ.get("CLIPAI_TEST_UNDO_EDITOR_PID", "")
+    fixture = None
+    if fixture_pid.isdecimal() and int(fixture_pid) > 0:
+        from ClipAI.platform.uia_fixture_paste import UiaFixturePaste
+
+        fixture = UiaFixturePaste(int(fixture_pid), keyboard_output)
 
     def read_direct_selection(source: SelectionSource) -> DirectSelection | None:
         app = process_executable_name(source.window.process_id).casefold()
         if app == "winword" and VERIFIED_WORD_BUILDS:
             return word.capture(source)
-        return native_edit.capture(source)
+        try:
+            return native_edit.capture(source)
+        except PasteFailure:
+            if fixture is None or source.window.process_id != fixture.pid:
+                raise
+            proof = fixture.capture(source)
+            if proof is None:
+                raise
+            return proof
 
     paste_operations = PasteOperationCoordinator(
         direct_target_is_current=lambda target: foreground_monitor.is_same_external_visit(target),
         native_edit_dispatch=native_edit.dispatch,
         word_dispatch=word.dispatch if VERIFIED_WORD_BUILDS else None,
         clipboard_transactions=clipboard_transactions,
-        dispatcher=SystemKeyboardOutput(),
+        dispatcher=keyboard_output,
+        uia_fixture_dispatch=fixture.dispatch if fixture is not None else None,
         completion_sink=enqueue,
     )
     paste_targets = PasteTargetCoordinator(view)

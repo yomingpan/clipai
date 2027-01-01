@@ -1076,7 +1076,7 @@ class DirectSelection:
     text: str = field(repr=False)
     application: str
     document_fingerprint: bytes = field(default=b"", repr=False)
-    method: Literal["word_range", "native_edit"] = "word_range"
+    method: Literal["word_range", "native_edit", "uia_fixture"] = "word_range"
     includes_terminal_mark: bool = False
 
 

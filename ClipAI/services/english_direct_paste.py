@@ -72,7 +72,8 @@ class EnglishPasteIntent:
             if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
                 return "無法核對完整辨識文字，已改為預覽。"
             return ""
-        if proof and proof.method == "native_edit":
+        if proof and (proof.method == "native_edit"
+                      or (proof.method == "uia_fixture" and self.action == ENGLISH_TRANSLATION)):
             source = proof.text.replace("\r\n", "\n").replace("\r", "\n")
             if source != step.input_text.replace("\r\n", "\n").replace("\r", "\n"):
                 return "原選文已改變，已改為預覽。"
