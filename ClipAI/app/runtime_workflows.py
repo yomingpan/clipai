@@ -337,6 +337,20 @@ class WorkflowRuntimeModule:
     def reject_shortcut_attempt(self) -> None:
         self._shortcut_intents.reject_attempt()
 
+    def start_focused_result_translation(self, action_id: str, press_type: PressType) -> bool:
+        workflow_id = self._foreground_id
+        record = self._records.get(workflow_id) if workflow_id is not None else None
+        if record is None or record.presentation != "visible" or workflow_id is None:
+            return False
+        context = self._workflow_context_reader.focused_result_context(workflow_id)
+        if context is None or context.workflow_id != workflow_id:
+            return False
+        target = self._input_targets.resolve(context)
+        if target.document is None:
+            return False
+        self.start_action(action_id, press_type, result_route="popup", input_target=target)
+        return True
+
     def cancel_shortcut_sequence(self) -> None:
         self._shortcut_intents.cancel()
 

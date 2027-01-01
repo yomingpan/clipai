@@ -319,6 +319,16 @@ class AppRuntime:
                 resolved = self._workflow_module.resolve_shortcut(command)
                 if resolved is not None:
                     action = EntryActionRef(resolved.action_id, resolved.press_type) if isinstance(resolved, StartAction) else None
+                    origin = command.direct_origin
+                    editor = origin.editor if origin is not None else command.editor_source
+                    if (
+                        isinstance(resolved, StartAction)
+                        and action == ENGLISH_TRANSLATION
+                        and editor is None
+                        and english_shortcut(command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey)
+                        and self._workflow_module.start_focused_result_translation(resolved.action_id, resolved.press_type)
+                    ):
+                        return
                     if (
                         isinstance(resolved, StartAction) and action in DIRECT_OUTPUT_ACTIONS
                         and resolved.result_route in (None, "popup")
@@ -327,9 +337,7 @@ class AppRuntime:
                             command, resolved, self._shortcuts.definition(command.shortcut_id).hotkey,
                         ))
                     ):
-                        origin = command.direct_origin
                         resolved = replace(resolved, english_direct_paste=True, direct_origin=origin)
-                        editor = origin.editor if origin is not None else command.editor_source
                         if origin is not None and editor is None:
                             self._workflow_module.retire_hidden_direct_output()
                             if self._operation_tracker is not None:

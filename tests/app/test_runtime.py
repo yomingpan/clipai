@@ -166,6 +166,9 @@ class FakeView:
     def workflow_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
         return self.context if self.context is not None and self.context.workflow_id == workflow_id else None
 
+    def focused_result_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
+        return None
+
     def present_output_operation(self, result) -> None:
         self.output_results.append(result)
 
@@ -2225,6 +2228,40 @@ def test_contextual_action_reuses_active_workflow_and_prefers_popup_selection() 
     invocation = view.execute_action.invocations[-1]
     assert invocation.input_target.document.text == "selected popup text"
     assert invocation.parent_step_id == "step-1"
+
+
+@pytest.mark.parametrize("selected", [None, "selected text", "full popup result"])
+def test_english_shortcut_translates_focused_popup_without_external_editor(selected) -> None:
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.commands import ShortcutDirectOrigin
+
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=True)))
+    runtime, view, supervisor, outputs, _ = make_runtime(
+        config_bundle=load_config_bundle(), guidance_preferences=prefs,
+    )
+    runtime.enqueue(StartAction("translate_to_english", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    step = WorkflowStep("step-result", "translate_to_english", "English", "input", "full popup result", "plain_text")
+    controller._snapshot = controller.snapshot.evolve(
+        status=SessionStatus.COMPLETED, content=step.result_text, steps=(step,),
+        displayed_step_index=0, active_invocation_id=None,
+    )
+    view.context = ActiveWorkflowContext(workflow_id, step.step_id, step.result_text, selected)
+    view.focused_result_context = view.workflow_context
+
+    runtime.enqueue(ShortcutPressInvoked("press-popup", "translate_to_english", "short", direct_origin=ShortcutDirectOrigin(None)))
+    runtime.drain_commands()
+
+    invocation_id = controller.snapshot.active_invocation_id
+    assert invocation_id is not None
+    supervisor.work[invocation_id]()
+    invocation = view.execute_action.invocations[-1]
+    assert invocation.input_target.document.text == (selected or step.result_text)
+    assert invocation.parent_step_id == step.step_id
+    assert invocation.result_route == "popup"
+    assert not invocation.english_direct_paste
 
 
 def test_start_action_admission_uses_explicit_prepared_input_target() -> None:

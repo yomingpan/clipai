@@ -248,6 +248,20 @@ class ResultDialogPresenter:
             view.surface.selected_text(),
         )
 
+    def focused_result_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
+        view = self._interactive_view(workflow_id)
+        if (
+            view is None
+            or view.last_snapshot is None
+            or view.last_snapshot.status is not SessionStatus.COMPLETED
+            or view.last_snapshot.active_invocation_id is not None
+            or view.surface.body_editable
+            or view.surface.follow_up_visible
+            or not self._popup_control(workflow_id, view).accepts_result_keyboard_action()
+        ):
+            return None
+        return self.workflow_context(workflow_id)
+
     def voice_capture_surface_context(self, workflow_id: str) -> VoiceCaptureSurfaceContext | None:
         view = self._interactive_view(workflow_id)
         if view is None or view.last_snapshot is None:
@@ -1688,7 +1702,7 @@ class ResultDialogPresenter:
         view = self._interactive_view(session_id)
         if view is None:
             return None
-        if self._popup_control(session_id, view).accepts_keyboard_paste():
+        if self._popup_control(session_id, view).accepts_result_keyboard_action():
             self._paste(session_id)
         return "break"
 

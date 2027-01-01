@@ -6,7 +6,7 @@ import pytest
 from dataclasses import replace
 
 from ClipAI.core.commands import ActivateWorkflow, ArchiveResult, CancelInlineDictation, CloseSession, ConfirmInlineDictation, ControlSurfaceActivated, ControlSurfaceReleased, CopyResult, FollowUp, NavigateWorkflowBack, PasteResult, RefineVoiceDraftInPlace, RegenerateResult, StartPopupVoiceCapture, StopVoiceCapture, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, WorkflowAttentionCompleted
-from ClipAI.core.models import ActionFeedbackContract, ControlSurfaceRef, FeedbackReason, OutputOperationResult, PasteOutcome, PasteTarget, PopupBounds, WorkflowAttention, WorkflowStep
+from ClipAI.core.models import ActionFeedbackContract, ActiveWorkflowContext, ControlSurfaceRef, FeedbackReason, OutputOperationResult, PasteOutcome, PasteTarget, PopupBounds, WorkflowAttention, WorkflowStep
 from ClipAI.core.state import SessionSnapshot, SessionStatus
 from ClipAI.core.voice import InlineDictationView, VoiceCapabilityPhase, VoiceCaptureId, VoiceCapturePhase, VoiceCaptureSurfaceContext, VoiceDraftInsertion, VoiceFollowUpInsertion, VoiceLanguage, VoiceOrigin, VoiceProjection
 from ClipAI.ui.base_dialog import BaseDialog, BaseResultSurface, _VoiceWaveIndicator
@@ -1929,6 +1929,27 @@ def test_result_ctrl_v_uses_existing_paste_intent_before_focus_projection_update
     assert len(commands) == 1
     assert (commands[0].session_id, commands[0].text) == ("s1", "synthetic selection")
     assert "focus" not in events
+
+
+@pytest.mark.parametrize("mode", ["reading", "editing", "follow_up", "external_focus", "toolkit_blur"])
+def test_focused_result_context_only_reads_the_current_readonly_popup(mode) -> None:
+    presenter, _ = presenter_with_selection("selected result")
+    view = presenter._views["s1"]
+    view.last_snapshot = SessionSnapshot("s1", 1, SessionStatus.COMPLETED, "a", "Action", "model")
+    view.step_id = "result-step"
+    view.content = "full result"
+    view.surface.body_editable = mode == "editing"
+    view.surface.follow_up_visible = mode == "follow_up"
+    view.dialog.native_foreground = mode != "external_focus"
+    if mode == "toolkit_blur":
+        view.dialog.root.focus_get = lambda: None
+
+    result = presenter.focused_result_context("s1")
+
+    if mode == "reading":
+        assert result == ActiveWorkflowContext("s1", "result-step", "full result", "selected result")
+    else:
+        assert result is None
 
 
 def test_ctrl_v_pastes_only_for_active_popup() -> None:
