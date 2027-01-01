@@ -1685,7 +1685,12 @@ class ResultDialogPresenter:
             return self._shortcut(self._paste, session_id)
         if _accepts_native_paste(getattr(event, "widget", None)):
             return None
-        return self._shortcut(self._paste, session_id)
+        view = self._interactive_view(session_id)
+        if view is None:
+            return None
+        if self._popup_control(session_id, view).accepts_keyboard_paste():
+            self._paste(session_id)
+        return "break"
 
     def _configure_edit_action(self, workflow_id: str, view: _SessionView, snapshot: SessionSnapshot) -> None:
         available = snapshot.active_invocation_id is None and (

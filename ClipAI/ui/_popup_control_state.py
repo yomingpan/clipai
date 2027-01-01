@@ -205,6 +205,15 @@ class _PopupControlState:
         return self._focused_inside
 
     @property
+    def accepts_keyboard_paste(self) -> bool:
+        return (
+            self._visible
+            and not self._owned_dialog_active
+            and not self._withdrawn_for_paste
+            and "paste" not in self._operations
+        )
+
+    @property
     def owns_focus(self) -> bool:
         return (
             self._focused_inside

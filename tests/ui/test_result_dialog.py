@@ -1861,6 +1861,76 @@ def test_empty_voice_review_surfaces_the_capture_failure_message() -> None:
     assert "message:Voice Input is unavailable on this device.:4000" in events
 
 
+@pytest.mark.parametrize("configured_opacity,pointer_inside", [(75, False), (75, True), (100, False), (100, True)])
+@pytest.mark.parametrize(
+    "cached_focus,native_foreground,toolkit_focus,owned_dialog,expected",
+    [
+        (False, True, True, False, True),
+        (True, False, True, False, False),
+        (True, True, False, False, False),
+        (True, True, True, False, True),
+        (False, True, True, True, False),
+    ],
+)
+def test_result_ctrl_v_checks_current_popup_focus(
+    cached_focus, native_foreground, toolkit_focus, owned_dialog, expected, configured_opacity, pointer_inside,
+) -> None:
+    presenter, events = presenter_with_selection(None)
+    view = presenter._views["s1"]
+    if not cached_focus:
+        view.popup_control = None
+        control = presenter._popup_control("s1", view)
+        control.observe_focus(PopupControlRegistered())
+        control.observe_focus(PopupControlShown())
+    if owned_dialog:
+        presenter._popup_control("s1", view).observe_focus(PopupOwnedDialogOpened())
+    view.dialog.native_foreground = native_foreground
+    if not toolkit_focus:
+        view.dialog.root.focus_get = lambda: None
+    window = view.dialog.root
+    window.winfo_pointerxy = lambda: (10, 10) if pointer_inside else (110, 110)
+    window.winfo_rootx = window.winfo_rooty = lambda: 0
+    window.winfo_width = window.winfo_height = lambda: 100
+    window.focus_displayof = window.focus_get
+    opacity = []
+    view.dialog.is_primary_content_mounted = lambda: True
+    view.dialog.primary_surface_host = type("Host", (), {"set_opacity": lambda _, lease, value: opacity.append(value)})()
+    view.dialog.primary_surface_lease = object()
+    surface = BaseResultSurface.__new__(BaseResultSurface)
+    surface.dialog = view.dialog
+    surface.root = window
+    surface._content_menu_posting = False
+    surface._keyboard_opacity_point = None
+    surface._content_context_menu = type("Menu", (), {"winfo_ismapped": lambda _: False})()
+    surface.update_popup_opacity(configured_opacity)
+    assert opacity == [100 if pointer_inside else configured_opacity]
+    events.clear()
+    presenter._paste = lambda session_id: events.append(f"paste:{session_id}")
+    event = type("Event", (), {"state": 0x0004, "widget": view.dialog.root})()
+
+    assert presenter._paste_shortcut(event, "s1") == "break"
+    assert events == (["paste:s1"] if expected else [])
+
+
+def test_result_ctrl_v_uses_existing_paste_intent_before_focus_projection_updates() -> None:
+    presenter, events = presenter_with_selection("synthetic selection")
+    view = presenter._views["s1"]
+    view.popup_control = None
+    control = presenter._popup_control("s1", view)
+    control.observe_focus(PopupControlRegistered())
+    control.observe_focus(PopupControlShown())
+    event = type("Event", (), {"state": 0x0004, "widget": view.dialog.root})()
+
+    assert not control.focused_inside
+    assert presenter._paste_shortcut(event, "s1") == "break"
+    assert presenter._paste_shortcut(event, "s1") == "break"
+
+    commands = [item for item in events if isinstance(item, PasteResult)]
+    assert len(commands) == 1
+    assert (commands[0].session_id, commands[0].text) == ("s1", "synthetic selection")
+    assert "focus" not in events
+
+
 def test_ctrl_v_pastes_only_for_active_popup() -> None:
     class ShortcutRoot:
         def __init__(self) -> None:
@@ -1868,6 +1938,12 @@ def test_ctrl_v_pastes_only_for_active_popup() -> None:
 
         def bind(self, sequence, callback, add=None) -> None:
             self.bindings[sequence] = callback
+
+        def focus_get(self):
+            return self
+
+        def winfo_toplevel(self):
+            return self
 
     class Lifecycle:
         def schedule(self, _delay_ms, _callback) -> str:
