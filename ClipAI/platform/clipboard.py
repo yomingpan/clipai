@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 import html
+import logging
 import struct
 import time
 from uuid import uuid4
@@ -14,6 +15,15 @@ import pyperclip
 
 from ClipAI.core.errors import InputError
 from ClipAI.core.models import ImageContent
+
+logger = logging.getLogger("clipai.clipboard_native")
+
+
+def _native_write_error(api: str) -> OSError:
+    code = int(ctypes.GetLastError())
+    logger.warning("Clipboard native failure api=%s winerror=%s", api, code)
+    return ctypes.WinError(code)
+
 
 MAX_CLIPBOARD_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -200,10 +210,10 @@ def _replace_sequence(
             for item in snapshot.formats
         ]
         if not user32.EmptyClipboard():
-            raise ctypes.WinError()
+            raise _native_write_error("EmptyClipboard")
         for clipboard_format, handle in handles:
             if not user32.SetClipboardData(clipboard_format, handle):
-                raise ctypes.WinError()
+                raise _native_write_error("SetClipboardData")
             transferred.add(handle)
         sequence = int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None or verify_commit else 1
     finally:
@@ -219,17 +229,27 @@ def _replace_sequence(
     # still have the handles committed by this write before adopting a sequence.
     _open_clipboard(user32)
     try:
-        if any(user32.GetClipboardData(format_id) != handle for format_id, handle in handles):
-            return 0
+        for format_id, handle in handles:
+            observed = user32.GetClipboardData(format_id)
+            if observed != handle:
+                logger.warning(
+                    "Clipboard native rejection stage=commit_format_%s format_role=%s",
+                    "handle_changed" if observed else "missing",
+                    "marker" if format_id == handles[-1][0] else "payload",
+                )
+                return 0
         marker_handle = handles[-1][1]
         marker = snapshot.formats[-1].data
         if kernel32.GlobalSize(marker_handle) < len(marker):
+            logger.warning("Clipboard native rejection stage=commit_marker_size")
             return 0
         pointer = kernel32.GlobalLock(marker_handle)
         if not pointer:
+            logger.warning("Clipboard native rejection stage=commit_marker_lock")
             return 0
         try:
             if ctypes.string_at(pointer, len(marker)) != marker:
+                logger.warning("Clipboard native rejection stage=commit_marker_mismatch")
                 return 0
         finally:
             kernel32.GlobalUnlock(marker_handle)
@@ -345,7 +365,7 @@ def _open_clipboard(user32) -> None:
         if user32.OpenClipboard(None):
             return
         if attempt == 9:
-            raise OSError("Clipboard is busy")
+            raise _native_write_error("OpenClipboard")
         time.sleep(0.01)
 
 
@@ -353,11 +373,12 @@ def _global_memory(data: bytes, kernel32) -> int:
     gmem_moveable = 0x0002
     handle = kernel32.GlobalAlloc(gmem_moveable, len(data))
     if not handle:
-        raise ctypes.WinError()
+        raise _native_write_error("GlobalAlloc")
     pointer = kernel32.GlobalLock(handle)
     if not pointer:
+        error = _native_write_error("GlobalLock")
         kernel32.GlobalFree(handle)
-        raise ctypes.WinError()
+        raise error
     try:
         ctypes.memmove(pointer, data, len(data))
     finally:

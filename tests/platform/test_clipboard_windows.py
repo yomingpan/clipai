@@ -240,7 +240,7 @@ def test_snapshot_does_not_treat_bitmap_handle_as_global_memory() -> None:
         clipboard.restore_if_unchanged(original, owned_sequence)
 
 @pytest.mark.parametrize("case", ["finalize", "external", "cancel"])
-def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkeypatch, case):
+def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkeypatch, case, caplog):
     from types import SimpleNamespace
     from ClipAI.core.state import CancellationToken
     from ClipAI.services.clipboard_transaction import ClipboardTransactionCoordinator
@@ -316,6 +316,7 @@ def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkey
     if case == "external":
         assert result.error is not None
         assert formats == {13: 900}
+        assert "stage=commit_format_handle_changed format_role=payload" in caplog.text
     else:
         assert result.cleanup == "restored"
         assert formats == {8: 80}
