@@ -277,8 +277,25 @@ def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkey
                 token.cancel()
         return True
 
+    owners, opened = [], []
+
+    def create(*args):
+        assert args[8].value == ctypes.c_void_p(-3).value
+        owners.append(100)
+        return 100
+
+    def open_clipboard(owner):
+        assert owner in owners
+        opened.append(owner)
+        return True
+
+    def destroy(owner):
+        owners.remove(owner)
+        return True
+
     user = SimpleNamespace(
-        OpenClipboard=lambda _: True, CloseClipboard=close, EmptyClipboard=empty,
+        CreateWindowExW=create, DestroyWindow=destroy,
+        OpenClipboard=open_clipboard, CloseClipboard=close, EmptyClipboard=empty,
         GetClipboardSequenceNumber=lambda: sequence, SetClipboardData=put,
         GetClipboardData=lambda format_id: formats.get(format_id),
     )
@@ -322,3 +339,21 @@ def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkey
         assert formats == {8: 80}
     assert events == (["paste"] if case == "finalize" else [])
     assert result.cancelled is (case == "cancel")
+    assert opened and not owners
+
+@pytest.mark.parametrize("owner_created", [False, True])
+def test_clipboard_owner_fails_closed_and_destroys_on_body_failure(monkeypatch, owner_created):
+    from types import SimpleNamespace
+
+    destroyed = []
+    user = SimpleNamespace(
+        CreateWindowExW=lambda *_: 100 if owner_created else None,
+        DestroyWindow=lambda hwnd: destroyed.append(hwnd) or True,
+    )
+    monkeypatch.setattr(clipboard_module, "_native_write_error", lambda api: OSError(api))
+    expected = "body failure" if owner_created else "CreateWindowExW"
+    with pytest.raises(OSError, match=expected):
+        with clipboard_module._clipboard_owner(user):
+            assert owner_created
+            raise OSError("body failure")
+    assert destroyed == ([100] if owner_created else [])

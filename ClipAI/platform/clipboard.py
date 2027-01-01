@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from io import BytesIO
 import ctypes
 from ctypes import wintypes
@@ -197,65 +198,66 @@ def _replace_sequence(
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     _configure_clipboard_functions(user32, kernel32)
-    _open_clipboard(user32)
-    handles: list[tuple[int, int]] = []
-    transferred: set[int] = set()
-    try:
-        if expected_sequence is not None and int(user32.GetClipboardSequenceNumber()) != expected_sequence:
-            return 0
-        if capture_original is not None:
-            capture_original(_snapshot_open_clipboard(user32, kernel32)[0])
-        handles = [
-            (item.format_id, _global_memory(item.data, kernel32))
-            for item in snapshot.formats
-        ]
-        if not user32.EmptyClipboard():
-            raise _native_write_error("EmptyClipboard")
-        for clipboard_format, handle in handles:
-            if not user32.SetClipboardData(clipboard_format, handle):
-                raise _native_write_error("SetClipboardData")
-            transferred.add(handle)
-        sequence = int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None or verify_commit else 1
-    finally:
-        user32.CloseClipboard()
-        for _format, handle in handles:
-            if handle not in transferred:
-                kernel32.GlobalFree(handle)
-
-    if not verify_commit or int(user32.GetClipboardSequenceNumber()) == sequence:
-        return sequence
-    # Windows may finalize synthesized formats when the write is closed.
-    # Reopen to prove the exact explicit formats, including our unique marker,
-    # still have the handles committed by this write before adopting a sequence.
-    _open_clipboard(user32)
-    try:
-        for format_id, handle in handles:
-            observed = user32.GetClipboardData(format_id)
-            if observed != handle:
-                logger.warning(
-                    "Clipboard native rejection stage=commit_format_%s format_role=%s",
-                    "handle_changed" if observed else "missing",
-                    "marker" if format_id == handles[-1][0] else "payload",
-                )
-                return 0
-        marker_handle = handles[-1][1]
-        marker = snapshot.formats[-1].data
-        if kernel32.GlobalSize(marker_handle) < len(marker):
-            logger.warning("Clipboard native rejection stage=commit_marker_size")
-            return 0
-        pointer = kernel32.GlobalLock(marker_handle)
-        if not pointer:
-            logger.warning("Clipboard native rejection stage=commit_marker_lock")
-            return 0
+    with _clipboard_owner(user32) as owner:
+        _open_clipboard(user32, owner)
+        handles: list[tuple[int, int]] = []
+        transferred: set[int] = set()
         try:
-            if ctypes.string_at(pointer, len(marker)) != marker:
-                logger.warning("Clipboard native rejection stage=commit_marker_mismatch")
+            if expected_sequence is not None and int(user32.GetClipboardSequenceNumber()) != expected_sequence:
                 return 0
+            if capture_original is not None:
+                capture_original(_snapshot_open_clipboard(user32, kernel32)[0])
+            handles = [
+                (item.format_id, _global_memory(item.data, kernel32))
+                for item in snapshot.formats
+            ]
+            if not user32.EmptyClipboard():
+                raise _native_write_error("EmptyClipboard")
+            for clipboard_format, handle in handles:
+                if not user32.SetClipboardData(clipboard_format, handle):
+                    raise _native_write_error("SetClipboardData")
+                transferred.add(handle)
+            sequence = int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None or verify_commit else 1
         finally:
-            kernel32.GlobalUnlock(marker_handle)
-        return int(user32.GetClipboardSequenceNumber())
-    finally:
-        user32.CloseClipboard()
+            user32.CloseClipboard()
+            for _format, handle in handles:
+                if handle not in transferred:
+                    kernel32.GlobalFree(handle)
+
+        if not verify_commit or int(user32.GetClipboardSequenceNumber()) == sequence:
+            return sequence
+        # Windows may finalize synthesized formats when the write is closed.
+        # Reopen to prove the exact explicit formats, including our unique marker,
+        # still have the handles committed by this write before adopting a sequence.
+        _open_clipboard(user32, owner)
+        try:
+            for format_id, handle in handles:
+                observed = user32.GetClipboardData(format_id)
+                if observed != handle:
+                    logger.warning(
+                        "Clipboard native rejection stage=commit_format_%s format_role=%s",
+                        "handle_changed" if observed else "missing",
+                        "marker" if format_id == handles[-1][0] else "payload",
+                    )
+                    return 0
+            marker_handle = handles[-1][1]
+            marker = snapshot.formats[-1].data
+            if kernel32.GlobalSize(marker_handle) < len(marker):
+                logger.warning("Clipboard native rejection stage=commit_marker_size")
+                return 0
+            pointer = kernel32.GlobalLock(marker_handle)
+            if not pointer:
+                logger.warning("Clipboard native rejection stage=commit_marker_lock")
+                return 0
+            try:
+                if ctypes.string_at(pointer, len(marker)) != marker:
+                    logger.warning("Clipboard native rejection stage=commit_marker_mismatch")
+                    return 0
+            finally:
+                kernel32.GlobalUnlock(marker_handle)
+            return int(user32.GetClipboardSequenceNumber())
+        finally:
+            user32.CloseClipboard()
 
 
 def _transient_text_snapshot(
@@ -337,6 +339,14 @@ def _html_clipboard_payload(text: str) -> bytes:
 
 
 def _configure_clipboard_functions(user32, kernel32) -> None:
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.OpenClipboard.restype = wintypes.BOOL
     user32.EmptyClipboard.restype = wintypes.BOOL
@@ -360,9 +370,24 @@ def _configure_clipboard_functions(user32, kernel32) -> None:
     user32.RegisterClipboardFormatW.restype = wintypes.UINT
 
 
-def _open_clipboard(user32) -> None:
+@contextmanager
+def _clipboard_owner(user32):
+    """Keep a hidden, thread-owned HWND alive through the write and verification."""
+    owner = user32.CreateWindowExW(
+        0, "STATIC", None, 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None,
+    )
+    if not owner:
+        raise _native_write_error("CreateWindowExW")
+    try:
+        yield owner
+    finally:
+        if not user32.DestroyWindow(owner):
+            _native_write_error("DestroyWindow")
+
+
+def _open_clipboard(user32, owner=None) -> None:
     for attempt in range(10):
-        if user32.OpenClipboard(None):
+        if user32.OpenClipboard(owner):
             return
         if attempt == 9:
             raise _native_write_error("OpenClipboard")
