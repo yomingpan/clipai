@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import html
 import struct
 import time
+from uuid import uuid4
 
 import pyperclip
 
@@ -84,7 +85,16 @@ class SystemClipboard:
         _replace_clipboard(_text_snapshot(text, private=False))
 
     def write_transient_if_unchanged(self, text: str, expected_sequence: int) -> int:
-        return _replace_sequence(_transient_text_snapshot(text), expected_sequence=expected_sequence)
+        snapshot = _transient_text_snapshot(text)
+        user32 = ctypes.windll.user32
+        marker_format = int(user32.RegisterClipboardFormatW("ClipAI Transient Paste Transaction"))
+        if not marker_format:
+            raise ctypes.WinError()
+        marker = _ClipboardFormatSnapshot(marker_format, uuid4().bytes)
+        return _replace_sequence(
+            WindowsClipboardSnapshot((*snapshot.formats, marker)),
+            expected_sequence=expected_sequence, verify_commit=True,
+        )
 
     def write_transient_text(self, text: str) -> None:
         _replace_clipboard(_transient_text_snapshot(text))
@@ -153,6 +163,7 @@ def _replace_clipboard(
 
 def _replace_sequence(
     snapshot: WindowsClipboardSnapshot, *, expected_sequence: int | None,
+    verify_commit: bool = False,
 ) -> int:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
@@ -173,12 +184,37 @@ def _replace_sequence(
             if not user32.SetClipboardData(clipboard_format, handle):
                 raise ctypes.WinError()
             transferred.add(handle)
-        return int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None else 1
+        sequence = int(user32.GetClipboardSequenceNumber()) if expected_sequence is not None else 1
     finally:
         user32.CloseClipboard()
         for _format, handle in handles:
             if handle not in transferred:
                 kernel32.GlobalFree(handle)
+
+    if not verify_commit or int(user32.GetClipboardSequenceNumber()) == sequence:
+        return sequence
+    # Windows may finalize synthesized formats when the write is closed.
+    # Reopen to prove the exact explicit formats, including our unique marker,
+    # still have the handles committed by this write before adopting a sequence.
+    _open_clipboard(user32)
+    try:
+        if any(user32.GetClipboardData(format_id) != handle for format_id, handle in handles):
+            return 0
+        marker_handle = handles[-1][1]
+        marker = snapshot.formats[-1].data
+        if kernel32.GlobalSize(marker_handle) < len(marker):
+            return 0
+        pointer = kernel32.GlobalLock(marker_handle)
+        if not pointer:
+            return 0
+        try:
+            if ctypes.string_at(pointer, len(marker)) != marker:
+                return 0
+        finally:
+            kernel32.GlobalUnlock(marker_handle)
+        return int(user32.GetClipboardSequenceNumber())
+    finally:
+        user32.CloseClipboard()
 
 
 def _transient_text_snapshot(

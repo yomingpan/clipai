@@ -238,3 +238,82 @@ def test_snapshot_does_not_treat_bitmap_handle_as_global_memory() -> None:
         clipboard.write_text("__CLIPAI_TEST_RESTORE__")
         owned_sequence = clipboard.sequence_number()
         clipboard.restore_if_unchanged(original, owned_sequence)
+
+@pytest.mark.parametrize("case", ["finalize", "external", "cancel"])
+def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkeypatch, case):
+    from types import SimpleNamespace
+    from ClipAI.core.state import CancellationToken
+    from ClipAI.services.clipboard_transaction import ClipboardTransactionCoordinator
+
+    sequence = 10
+    formats = {8: 80}
+    marker_data = b"unique-trial-marker"
+    marker = ctypes.create_string_buffer(marker_data)
+    close_count = 0
+    token = CancellationToken()
+    events = []
+
+    def empty():
+        nonlocal sequence
+        sequence += 1
+        formats.clear()
+        return True
+
+    def put(format_id, handle):
+        nonlocal sequence
+        formats[format_id] = handle
+        sequence += 1
+        return handle
+
+    def close():
+        nonlocal sequence, close_count
+        close_count += 1
+        if close_count == 1:
+            sequence += 1
+            if case == "external":
+                formats.clear()
+                formats[13] = 900
+            elif case == "cancel":
+                token.cancel()
+        return True
+
+    user = SimpleNamespace(
+        OpenClipboard=lambda _: True, CloseClipboard=close, EmptyClipboard=empty,
+        GetClipboardSequenceNumber=lambda: sequence, SetClipboardData=put,
+        GetClipboardData=lambda format_id: formats.get(format_id),
+    )
+    kernel = SimpleNamespace(
+        GlobalSize=lambda _: len(marker_data), GlobalLock=lambda _: ctypes.addressof(marker),
+        GlobalUnlock=lambda _: True, GlobalFree=lambda _: True,
+    )
+    monkeypatch.setattr(clipboard_module.ctypes, "windll", SimpleNamespace(user32=user, kernel32=kernel))
+    monkeypatch.setattr(clipboard_module, "_configure_clipboard_functions", lambda *_: None)
+    monkeypatch.setattr(clipboard_module, "_global_memory", lambda data, _: {
+        b"image": 80, b"paste": 130, marker_data: 140,
+    }[data])
+
+    original = WindowsClipboardSnapshot((_ClipboardFormatSnapshot(8, b"image"),))
+    transient = WindowsClipboardSnapshot((
+        _ClipboardFormatSnapshot(13, b"paste"), _ClipboardFormatSnapshot(0xC123, marker_data),
+    ))
+    clipboard = SystemClipboard()
+    monkeypatch.setattr(clipboard, "snapshot", lambda: original)
+    monkeypatch.setattr(clipboard, "write_transient_if_unchanged", lambda _, expected:
+                        clipboard_module._replace_sequence(transient, expected_sequence=expected, verify_commit=True))
+
+    def dispatch(owns):
+        assert owns()
+        events.append("paste")
+        return "dispatched"
+
+    coordinator = ClipboardTransactionCoordinator(clipboard)
+    result = coordinator.use_temporary_text("test", "synthetic", lambda: pytest.fail("unguarded"),
+                                            token, guarded_work=dispatch)
+    if case == "external":
+        assert result.error is not None
+        assert formats == {13: 900}
+    else:
+        assert result.cleanup == "restored"
+        assert formats == {8: 80}
+    assert events == (["paste"] if case == "finalize" else [])
+    assert result.cancelled is (case == "cancel")
