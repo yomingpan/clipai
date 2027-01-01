@@ -15,6 +15,9 @@ _FIXTURE = "\u65e9\u5b89\u3002"
 trial_diagnostics_enabled = False
 
 
+_FIXTURES = frozenset({_FIXTURE, "早安"})
+
+
 def fixture_shape(text: str) -> str:
     if text == _FIXTURE:
         return "exact"
@@ -26,6 +29,12 @@ def fixture_shape(text: str) -> str:
     if text == _FIXTURE[:-1]:
         return "missing_period"
     return "other"
+
+
+def matched_fixture(selection_text: str, document_text: str) -> str | None:
+    if selection_text == document_text and selection_text in _FIXTURES:
+        return selection_text
+    return None
 
 
 def trial_trace(code: str) -> None:
@@ -82,11 +91,12 @@ class UiaFixturePaste:
         # Include a sentinel beyond the longest recognized variant so a
         # truncated prefix cannot be diagnosed as an exact match.
         limit = len(_FIXTURE) + 3
-        selected_shape = fixture_shape(selected.GetText(limit))
-        document_shape = fixture_shape(document.GetText(limit))
-        if selected_shape != "exact" or document_shape != "exact":
-            trial_trace(f"fixture_selection_{selected_shape}")
-            trial_trace(f"fixture_document_{document_shape}")
+        selection_text = selected.GetText(limit)
+        document_text = document.GetText(limit)
+        fixture = matched_fixture(selection_text, document_text)
+        if fixture is None:
+            trial_trace(f"fixture_selection_{fixture_shape(selection_text)}")
+            trial_trace(f"fixture_document_{fixture_shape(document_text)}")
             return None
         identity = tuple(element.GetRuntimeId())
         if (not identity or capture_windows_source(source.window) != source
@@ -95,7 +105,7 @@ class UiaFixturePaste:
             return None
         trial_trace("capture_accepted")
         return DirectSelection(
-            source, "uia-edit-fixture-v1", repr(identity), 0, len(_FIXTURE), _FIXTURE,
+            source, "uia-edit-fixture-v1", repr(identity), 0, len(fixture), fixture,
             process_executable_name(self.pid).casefold(), method="uia_fixture",
         )
 
