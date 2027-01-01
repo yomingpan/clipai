@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from typing import Callable
 
@@ -14,7 +15,6 @@ from ClipAI.platform.keyboard_state import MODIFIER_KEYS, WINDOWS_OEM_KEY_TOKENS
 from ClipAI.platform.keyboard_menu import mask_alt_menu
 from ClipAI.platform.selection_uia import capture_windows_source
 from ClipAI.core.models import SelectionSource
-from ClipAI.platform.window_focus import foreground_executable_name
 
 logger = logging.getLogger("clipai.hotkey")
 
@@ -78,7 +78,6 @@ class _WindowsHotkeyEventFilter:
         key_is_pressed: Callable[[str], bool | None] = windows_key_is_pressed,
         inline_escape_owner: Callable[[], bool] = lambda: False,
         popup_escape_owner: Callable[[], bool] = lambda: False,
-        foreground_executable: Callable[[], str] = foreground_executable_name,
     ) -> None:
         self._dispatcher = dispatcher
         self._mask_menu = mask_menu
@@ -87,11 +86,10 @@ class _WindowsHotkeyEventFilter:
         self._popup_escape_owner = popup_escape_owner
         self._listener = None
         self._esc_suppressed = False
-        self._foreground_executable = foreground_executable
         # None until down, otherwise remember both pass-through and consumed
         # presses so auto-repeat cannot change ownership mid-press.
         self._translation_trigger_consumed: bool | None = None
-        self.translation_source: SelectionSource | None = None
+        self._translation_presses: deque[tuple[bool, SelectionSource | None]] = deque()
 
     @property
     def holds_translation_trigger(self) -> bool:
@@ -117,8 +115,12 @@ class _WindowsHotkeyEventFilter:
             and self._key_is_pressed("ctrl") is True
             and self._key_is_pressed("alt") is True
             and all(self._key_is_pressed(key) is False for key in ("altgr", "shift", "cmd", "top_row_2"))
-            and self._foreground_executable().casefold() == "notepad"
         )
+
+    def take_translation_press(self, key) -> tuple[bool, SelectionSource | None]:
+        if getattr(key, "vk", None) == _VK_TOP_ROW_2 and self._translation_presses:
+            return self._translation_presses.popleft()
+        return False, None
 
     def _mask_consumed_alt_menu(self) -> None:
         try:
@@ -136,13 +138,13 @@ class _WindowsHotkeyEventFilter:
                 first_down = self._translation_trigger_consumed is None
                 if first_down:
                     self._translation_trigger_consumed = self._claim_translation_trigger()
-                    self.translation_source = None
-                    if self.holds_translation_trigger:
-                        self.translation_source = capture_windows_source()
-                        # With 2 consumed, Notepad can interpret the remaining Alt
-                        # events as menu navigation and move focus out of the editor.
-                        self._mask_consumed_alt_menu()
+                if not self.holds_translation_trigger or first_down:
+                    source = capture_windows_source() if self.holds_translation_trigger else None
+                    self._translation_presses.append((self.holds_translation_trigger, source))
                 if self.holds_translation_trigger:
+                    if first_down:
+                        # Keep native menus from seeing a bare Alt gesture.
+                        self._mask_consumed_alt_menu()
                     self._suppress_trigger_event(message, vk, forward=first_down)
             elif message in _KEY_UP_MESSAGES:
                 consumed = self.holds_translation_trigger
@@ -581,13 +583,13 @@ class _HotkeyDispatcher:
             )
             self._emit(ShortcutPressInvoked(press_id, action_id, "long"))
 
-    def _discard_stale_pressed_state(self) -> set[str]:
+    def _discard_stale_pressed_state(self, preserve: frozenset[str] = frozenset()) -> set[str]:
         if self._key_is_pressed is None:
             return set()
         stale_tokens = {
             token
             for token in self._pressed
-            if self._key_is_pressed(token) is False
+            if token not in preserve and self._key_is_pressed(token) is False
         }
         # Windows can report Alt as released while its low-level hook is still
         # delivering the press lifecycle. A live Entry Panel hold therefore
@@ -626,7 +628,7 @@ class _HotkeyDispatcher:
         self._report_key_state()
         return stale_tokens
 
-    def on_press(self, key, injected: bool = False) -> None:
+    def on_press(self, key, injected: bool = False, *, owned_translation: bool = False) -> None:
         # Windows low-level keyboard hooks identify events created through
         # SendInput (including pynput.Controller and external macro tools).
         # Synthetic input must never become a ClipAI user intent or mutate the
@@ -647,7 +649,11 @@ class _HotkeyDispatcher:
         with self._lock:
             if self._stopped:
                 return
-            stale_tokens = self._discard_stale_pressed_state()
+            preserve = _TRANSLATION_BINDING if owned_translation else frozenset()
+            stale_tokens = self._discard_stale_pressed_state(preserve)
+            if owned_translation:
+                # The native hook already confirmed these modifiers at keydown.
+                self._pressed.update(("ctrl", "alt"))
             solo = self._solo
             if solo is not None and token != RIGHT_ALT_TOKEN and not solo.chorded:
                 solo.chorded = True
@@ -909,24 +915,39 @@ def register_hotkeys_with_long_press(
         return windows_key_is_pressed(token)
 
     direct_origins: dict[ShortcutPressId, ShortcutDirectOrigin] = {}
+    translation_sources: dict[ShortcutPressId, SelectionSource] = {}
+    owned_translation = False
+    translation_source = None
+
+    def on_press(key) -> None:
+        nonlocal owned_translation, translation_source
+        owned_translation, translation_source = event_filter.take_translation_press(key)
+        try:
+            dispatcher.on_press(key, owned_translation=owned_translation)
+        finally:
+            owned_translation, translation_source = False, None
 
     def forward(event: ShortcutInputEvent) -> None:
-        if isinstance(event, ShortcutPressStarted) and capture_direct_origin is not None:
-            origin = capture_direct_origin(event.shortcut_id, event_filter.translation_source)
-            if origin is not None:
-                direct_origins[event.press_id] = origin
+        if isinstance(event, ShortcutPressStarted):
+            claimed = owned_translation and event.shortcut_id == "translate_to_english"
+            source = translation_source if claimed else None
+            if source is not None:
+                translation_sources[event.press_id] = source
+            if capture_direct_origin is not None:
+                # A failed trigger-time snapshot must not rebind to a later editor.
+                origin = (
+                    ShortcutDirectOrigin(None) if claimed and source is None
+                    else capture_direct_origin(event.shortcut_id, source)
+                )
+                if origin is not None:
+                    direct_origins[event.press_id] = origin
         if isinstance(event, ShortcutPressInvoked):
             origin = direct_origins.pop(event.press_id, None)
-            if origin is not None:
-                event = replace(event, direct_origin=origin)
+            source = translation_sources.pop(event.press_id, None)
+            event = replace(event, direct_origin=origin, editor_source=source)
         if isinstance(event, ShortcutPressEnded):
             direct_origins.pop(event.press_id, None)
-        if isinstance(event, ShortcutPressEnded) and event.shortcut_id == "translate_to_english":
-            event_filter.translation_source = None
-        if (isinstance(event, ShortcutPressInvoked) and event.shortcut_id == "translate_to_english"
-                and event_filter.translation_source is not None):
-            event = replace(event, editor_source=event_filter.translation_source)
-            event_filter.translation_source = None
+            translation_sources.pop(event.press_id, None)
         on_event(event)
 
     dispatcher = _HotkeyDispatcher(
@@ -943,7 +964,7 @@ def register_hotkeys_with_long_press(
         popup_escape_owner=popup_escape_owner,
     )
     listener = keyboard.Listener(
-        on_press=dispatcher.on_press,
+        on_press=on_press,
         on_release=dispatcher.on_release,
         win32_event_filter=event_filter,
     )

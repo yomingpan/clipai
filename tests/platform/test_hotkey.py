@@ -498,8 +498,11 @@ def test_registered_configurable_inline_chord_keeps_one_physical_hold(
     ]
 
 
-@pytest.mark.parametrize("long_press", [False, True])
-def test_notepad_translation_consumes_exact_physical_press_through_registrar(monkeypatch, long_press):
+@pytest.mark.parametrize("long_press,queued", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("alt_first", [False, True])
+def test_translation_consumes_exact_physical_press_through_registrar(
+    monkeypatch, long_press, queued, alt_first,
+):
     from ClipAI.core.models import ExternalWindowRef, SelectionSource
 
     source = SelectionSource(ExternalWindowRef("hwnd:10", 1, 0), "hwnd:11")
@@ -538,12 +541,11 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
 
     listeners, events, menu_masks = [], [], []
     physical = {"ctrl": True, "alt": True}
-    foreground = ["Notepad"]
     monkeypatch.setattr("pynput.keyboard.Listener", Listener)
     monkeypatch.setattr(module, "windows_key_is_pressed", lambda key: physical.get(key, False))
     original_filter = module._WindowsHotkeyEventFilter
     monkeypatch.setattr(module, "_WindowsHotkeyEventFilter", lambda *args, **kwargs: original_filter(
-        *args, **kwargs, key_is_pressed=module.windows_key_is_pressed, foreground_executable=lambda: foreground[0],
+        *args, **kwargs, key_is_pressed=module.windows_key_is_pressed,
         mask_menu=lambda: menu_masks.append("mask"),
     ))
     dispatcher_class = module._HotkeyDispatcher
@@ -567,24 +569,32 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
         return listener.filter(message, SimpleNamespace(vkCode=vk, flags=flags))
 
     try:
-        assert native(0x100, 0xA2) is True
-        listener.press(FakeKey(name="ctrl_l"))
-        assert native(0x104, 0xA4) is True
-        listener.press(FakeKey(name="alt_l"))
+        modifiers = [(0xA3, "ctrl_r"), (0xA4, "alt_l")]
+        if alt_first:
+            modifiers.reverse()
+        for vk, name in modifiers:
+            assert native(0x100, vk) is True
+            if not queued:
+                listener.press(FakeKey(name=name))
         with pytest.raises(Suppressed):
             native(0x104, 0x32)
         assert menu_masks == ["mask"]
-        listener.drain()
+        if not queued:
+            listener.drain()
         # Holding a blocked 2 is invisible to Windows async key polling.
         assert not physical.get("2", False)
         if long_press:
             FakeTimer.timers[-1].fire()
 
-        for vk, name in ((0xA2, "ctrl_l"), (0xA4, "alt_l")):
+        physical.clear()
+        if queued:
+            # The message loop observes keydown only after physical release.
+            for _, name in modifiers:
+                listener.press(FakeKey(name=name))
+            listener.drain()
+        for vk, name in modifiers:
             assert native(0x105, vk) is True
             listener.release(FakeKey(name=name))
-        physical.clear()
-        foreground[0] = "OtherEditor"
         with pytest.raises(Suppressed):
             native(0x100, 0x32)
         assert not listener.pending
@@ -605,19 +615,20 @@ def test_notepad_translation_consumes_exact_physical_press_through_registrar(mon
     finally:
         handle.stop()
     physical.update(ctrl=True, alt=True)
-    foreground[0] = "Notepad"
     assert native(0x104, 0x32) is True
     assert native(0x105, 0x32) is True
 
 
 @pytest.mark.parametrize("reason", [
-    "unregistered", "other_application", "altgr", "shift", "cmd", "held_before_chord",
+    "unregistered", "plain_digit", "altgr", "shift", "cmd", "held_before_chord",
     "unpaired_release", "numpad", "unknown_ctrl", "injected",
 ])
-def test_notepad_translation_leaves_unowned_events_with_windows(reason):
+def test_translation_leaves_unowned_events_with_windows(reason):
     physical = {"ctrl": True, "alt": True}
     if reason in {"altgr", "shift", "cmd"}:
         physical[reason] = True
+    if reason == "plain_digit":
+        physical.clear()
     if reason == "unknown_ctrl":
         physical["ctrl"] = None
     dispatch = create_hotkey_dispatcher(
@@ -627,7 +638,6 @@ def test_notepad_translation_leaves_unowned_events_with_windows(reason):
     hook = _WindowsHotkeyEventFilter(
         dispatch,
         key_is_pressed=lambda key: physical.get(key, False),
-        foreground_executable=lambda: "Other" if reason == "other_application" else "notepad",
         mask_menu=lambda: pytest.fail("unowned shortcut masked Alt"),
     )
     hook.bind_listener(SimpleNamespace(suppress_event=lambda: pytest.fail("unowned key consumed")))

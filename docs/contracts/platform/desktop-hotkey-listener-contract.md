@@ -66,14 +66,19 @@ Press type.
   Escape. The native filter suppresses only an unmodified key-down and its
   matching key-up; Ctrl, Alt, Shift, and Windows key chords pass through.
 - With the translation binding registered as Ctrl+Alt+2, the Windows hook
-  consumes the top-row 2 press in foreground Notepad if Ctrl and left Alt
+  consumes the top-row 2 press independently of the foreground application if Ctrl and left Alt
   are down and Shift, Right Alt, and Windows are up. It queues one press and
   one release for the normal short/long dispatcher, suppresses repeats,
   and preserves the original ownership until key-up. The first claimed press
-  applies the native Alt menu mask once so Notepad does not interpret the
+  applies the native Alt menu mask once so native menus do not interpret the
   remaining modifier events as menu navigation. Modifier events keep flowing
-  to Windows. An already-held 2, keypad 2, injected events, other
-  apps, and unregistered bindings keep their normal native handling.
+  to Windows. An already-held 2, keypad 2, injected events,
+  and unregistered bindings keep their normal native handling. When 2 is
+  already down before the chord is complete, the hook cannot retroactively
+  consume it. The normal semantic listener remains in charge of that order.
+  For a claimed trigger, the message loop uses the hook's keydown decision
+  and editor snapshot even if the modifier state has already changed.
+  A missing snapshot does not authorize a later external editor.
 
 ## Observation lease
 
@@ -171,8 +176,8 @@ The listener never knows Panel category or Action IDs.
 
 ## Notepad access keys during direct English translation
 
-The Windows filter attaches the foreground source observed on the first consumed
-2 keydown to the short English invocation. Only direct mode waits for that editor.
+The Windows filter snapshots the foreground editor on the first consumed
+2 keydown. The short English invocation retains that source. Only direct mode waits for that editor.
 Runtime schedules the check off the hook and UI threads and drops superseded
 results. The Windows adapter waits 75 ms for delayed Alt navigation. It may post
 one Escape pair to the same window's focused InputSiteWindowClass only after
