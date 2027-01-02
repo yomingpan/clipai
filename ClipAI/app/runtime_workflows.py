@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, TypeAlias
 import uuid
 
+from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
+from ClipAI.core.models import SelectionSource, DirectSelection, WorkflowOrigin
+from ClipAI.platform.uia_fixture_paste import trial_trace
+from ClipAI.services.english_direct_paste import EnglishPasteIntent, bind_english_paste
 from ClipAI.app.provider_execution import ProviderExecutionModule
+from ClipAI.services.voice_capture_admission import VoiceCaptureAdmissionPolicy
 from ClipAI.app.task_supervisor import TaskSupervisor
-from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ActivateWorkflow, AppCommand, CancelSession, CloseSession, ContextualSourceCaptured, ContextualSourceCaptureFailed, FollowUp, NavigateWorkflowBack, OpenContextualQuestion, PasteOperationCompleted, ShortcutPressInvoked, StartAction, SubmitContextualQuestion, TogglePin, WorkflowAttentionCompleted, WorkflowStepAccepted
+from ClipAI.core.commands import ShortcutDirectOrigin
+from ClipAI.core.models import SelectionCaptureRequest
+from ClipAI.core.commands import ExpireInputRecovery, UseWorkflowClipboard, ActivateWorkflow, AppCommand, CancelSession, CloseSession, ContextualSourceCaptured, ContextualSourceCaptureFailed, FollowUp, NavigateWorkflowBack, OpenContextualQuestion, PasteOperationCompleted, RefineVoiceDraftInPlace, RegenerateResult, ShortcutPressInvoked, StartAction, SubmitContextualQuestion, TogglePin, WorkflowAttentionCompleted, WorkflowStepAccepted
 from ClipAI.core.errors import InputError, PersonalStyleUnavailableError
-from ClipAI.core.models import ActionAdmissionOrigin, ActionInvocation, ActionStartAdmission, ControlSurfaceRef, EntryActionRef, InputDocument, InputTarget, InterruptibleOperationRef, PasteTarget, PersonalStyleProfile, PressType, ResultRoute, WorkflowAttention
+from ClipAI.core.models import OCR_INSERTION_ACTIONS, ActionAdmissionOrigin, ActionInvocation, ActionStartAdmission, ControlSurfaceRef, EntryActionRef, InputDocument, InputTarget, InterruptibleOperationRef, PasteTarget, PersonalStyleProfile, PressType, ResultRoute, WorkflowAttention
 from ClipAI.core.ports import ApplicationView, OperationTracker, UserNotifier, VoiceCaptureContextReader, WorkflowAttentionPresenter, WorkflowContextReader
-from ClipAI.core.state import SessionSnapshot, SessionStatus
-from ClipAI.core.voice import VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget, VoiceOrigin
+from ClipAI.core.state import CancellationToken, SessionSnapshot, SessionStatus
+from ClipAI.core.voice import PopupDictationTarget, VoiceCaptureAdmission, VoiceCaptureIntent, VoiceCaptureSurfaceContext, VoiceDraftTarget, VoiceFollowUpTarget, VoiceOrigin
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.execute_action import ActionExecutor
 from ClipAI.services.follow_up_continuation import CONTEXTUAL_QUESTION_ACTION_ID, FollowUpContinuation, VOICE_DRAFT_FOLLOW_UP_ACTION_ID
@@ -26,12 +33,13 @@ from ClipAI.services.shortcut_catalog import ShortcutCatalog
 from ClipAI.services.shortcut_intent import ShortcutIntentCoordinator
 from ClipAI.services.shortcut_sequence import ShortcutSequenceCoordinator
 from ClipAI.services.speech_coordinator import SpeechCoordinator
-from ClipAI.services.workflow_controller import WorkflowController
+from ClipAI.services.workflow_controller import CONTEXTUAL_SOURCE_MAX_CHARS, WorkflowController
 from ClipAI.services.user_control import InterruptibleOperationLease, UserControlCoordinator
 from ClipAI.support.diagnostics import IncidentReporter
 
 
 WorkflowPresentation: TypeAlias = Literal["visible", "headless"]
+REFINE_VOICE_DRAFT_ACTION_ID = "intent_preserving_dictation_editor"
 
 
 @dataclass(frozen=True)
@@ -63,6 +71,8 @@ WorkflowRuntimeCommand: TypeAlias = (
     | CancelSession
     | TogglePin
     | FollowUp
+    | RegenerateResult
+    | RefineVoiceDraftInPlace
     | ActivateWorkflow
     | NavigateWorkflowBack
     | WorkflowInvocationFailed
@@ -79,26 +89,12 @@ class _WorkflowRecord:
     binding: ProviderExecutionBinding
     presentation: WorkflowPresentation
     personal_style: PersonalStyleProfile | None = None
-
-
-@dataclass(frozen=True)
-class VoiceCaptureIntent:
-    """One explicit request for runtime-owned Voice destination admission."""
-
-    trigger: Literal["shortcut", "popup"]
-    workflow_id: str | None = None
-    focused_surface: ControlSurfaceRef | None = None
-    active_voice_workflow_id: str | None = None
-
-
-@dataclass(frozen=True)
-class VoiceCaptureAdmission:
-    """The sole runtime decision about where a Voice capture may operate."""
-
-    kind: Literal["create", "voice_review", "follow_up", "continue", "rejected"]
-    workflow_id: str | None = None
-    target: VoiceDraftTarget | VoiceFollowUpTarget | None = None
-    message: str = ""
+    direct: EnglishPasteIntent | None = None
+    replay_by_invocation: dict[str, FollowUpContinuation | None] = field(
+        default_factory=dict,
+        compare=False,
+        repr=False,
+    )
 
 
 class _RuntimeWorkflowPresenter:
@@ -136,6 +132,7 @@ class WorkflowRuntimeModule:
         personal_styles: PersonalStyleCoordinator | None = None,
         input_resolver: InputResolver | None = None,
         supervisor: TaskSupervisor | None = None,
+        read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None = None,
         recent_actions: RecentActionHistory | None = None,
         recent_action_sink: Callable[[tuple[EntryActionRef, ...]], None] | None = None,
     ) -> None:
@@ -158,6 +155,8 @@ class WorkflowRuntimeModule:
         self._personal_styles = personal_styles
         self._input_resolver = input_resolver
         self._supervisor = supervisor
+        self._read_direct_selection = read_direct_selection
+        self._direct_output: ResultOutputRuntimeModule | None = None
         self._recent_actions = recent_actions
         self._recent_action_sink = recent_action_sink
         self._pending_attention: dict[str, tuple[str, str]] = {}
@@ -188,7 +187,7 @@ class WorkflowRuntimeModule:
         )
 
     def create_voice_workflow(self, workflow_id: str, target: PasteTarget | None) -> WorkflowController:
-        """Create the visible Workflow that exclusively owns one Voice draft."""
+        """Create a visible Voice draft standing by without opening the microphone."""
         if workflow_id in self._records:
             raise RuntimeError(f"workflow identity is already registered: {workflow_id}")
         if not self._replace_unpinned_visible_workflow():
@@ -197,15 +196,15 @@ class WorkflowRuntimeModule:
             SessionSnapshot(
                 workflow_id,
                 0,
-                SessionStatus.VOICE_PREPARING,
+                SessionStatus.VOICE_REVIEW,
                 "voice_input",
                 "Voice Input",
                 self._provider_configuration.active_binding.model,
                 content="",
                 source_preview="Voice Input draft",
-                status_text="Preparing microphone…",
-                available_actions=(),
-                result_completeness="none",
+                status_text="",
+                available_actions=("copy", "paste", "follow_up", "refine"),
+                result_completeness="complete",
                 voice_origin=VoiceOrigin(target),
             ),
             "visible",
@@ -216,104 +215,36 @@ class WorkflowRuntimeModule:
 
     def admit_voice_capture(self, intent: VoiceCaptureIntent) -> VoiceCaptureAdmission:
         """Choose one semantic destination without leaking the policy to either trigger."""
-        if intent.trigger == "popup":
-            workflow_id = intent.workflow_id
-            if workflow_id is None:
-                return VoiceCaptureAdmission("rejected")
-            record = self._records.get(workflow_id)
-            if record is None or record.presentation != "visible":
-                return VoiceCaptureAdmission("rejected", workflow_id=workflow_id)
-            return self._voice_capture_admission_for_visible(intent, workflow_id, record)
+        return VoiceCaptureAdmissionPolicy(self).decide(intent)
+
+    def voice_capture_presentation(self, workflow_id: str) -> WorkflowPresentation | None:
+        record = self._records.get(workflow_id)
+        return record.presentation if record is not None else None
+
+    def accepts_inline_insertion(self, target: PopupDictationTarget) -> bool:
+        return VoiceCaptureAdmissionPolicy(self).accepts_inline_insertion(target)
+
+    def voice_capture_visible_workflow(self) -> tuple[str, SessionSnapshot] | None:
         visible = self._visible_record()
-        if visible is not None:
-            workflow_id, record = visible
-            return self._voice_capture_admission_for_visible(intent, workflow_id, record)
-        if intent.focused_surface is not None:
-            if intent.focused_surface.kind != "workflow":
-                return VoiceCaptureAdmission(
-                    "rejected",
-                    message="Close the active ClipAI window, then try again.",
-                )
-            target = self._voice_review_target(intent.focused_surface.surface_id)
-            if target is not None:
-                return VoiceCaptureAdmission(
-                    "voice_review",
-                    workflow_id=intent.focused_surface.surface_id,
-                    target=target,
-                )
-        return VoiceCaptureAdmission("create")
+        return (visible[0], visible[1].controller.snapshot) if visible is not None else None
 
-    def _voice_capture_admission_for_visible(
-        self,
-        intent: VoiceCaptureIntent,
-        workflow_id: str,
-        record: _WorkflowRecord,
-    ) -> VoiceCaptureAdmission:
-        shortcut = intent.trigger == "shortcut"
-        if shortcut and intent.active_voice_workflow_id == workflow_id:
-            self._request_attention(
-                workflow_id,
-                "語音輸入進行中",
-                duration_ms=1500,
-                warning=False,
-            )
-            return VoiceCaptureAdmission("continue", workflow_id=workflow_id)
-        focused_surface = intent.focused_surface
-        if shortcut and focused_surface is None:
-            return VoiceCaptureAdmission(
-                "rejected",
-                workflow_id=workflow_id,
-                message="請先點選目前的 ClipAI 視窗再使用語音輸入，或關閉視窗後開始新的語音輸入。",
-            )
-        if shortcut:
-            assert focused_surface is not None
-            if focused_surface.kind != "workflow" or focused_surface.surface_id != workflow_id:
-                return VoiceCaptureAdmission(
-                    "rejected",
-                    workflow_id=workflow_id,
-                    message="請先點選目前的 ClipAI 視窗再使用語音輸入。",
-                )
+    def voice_capture_foreground_id(self) -> str | None:
+        return self._foreground_id
 
-        snapshot = record.controller.snapshot
-        provider_active = snapshot.active_invocation_id is not None or snapshot.status in {
-            SessionStatus.READING_INPUT,
-            SessionStatus.PREPARING_REQUEST,
-            SessionStatus.REQUESTING_PROVIDER,
-            SessionStatus.PROCESSING_RESULT,
-        }
-        if provider_active:
-            return VoiceCaptureAdmission(
-                "rejected",
-                workflow_id=workflow_id,
-                message="AI 正在回答，完成後再追問。" if shortcut else "",
-            )
-        context = self._voice_capture_surface_context(workflow_id)
-        if shortcut and context is not None and context.follow_up_requested:
-            return VoiceCaptureAdmission(
-                "follow_up",
-                workflow_id=workflow_id,
-                target=VoiceFollowUpTarget(workflow_id),
-            )
-        if snapshot.status is SessionStatus.VOICE_REVIEW:
-            target = self._voice_review_target(workflow_id, context)
-            if target is not None:
-                return VoiceCaptureAdmission("voice_review", workflow_id=workflow_id, target=target)
-            return VoiceCaptureAdmission("rejected", workflow_id=workflow_id)
-        if (
-            snapshot.status in {SessionStatus.CONTEXT_QUESTION, SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.STOPPED}
-            and (snapshot.status is SessionStatus.CONTEXT_QUESTION or snapshot.displayed_step_index >= 0)
-            and "follow_up" in snapshot.available_actions
-        ):
-            return VoiceCaptureAdmission(
-                "follow_up",
-                workflow_id=workflow_id,
-                target=VoiceFollowUpTarget(workflow_id),
-            )
-        return VoiceCaptureAdmission(
-            "rejected",
-            workflow_id=workflow_id,
-            message="這份內容目前無法使用 Follow-up。" if shortcut else "",
-        )
+    def voice_capture_snapshot(self, workflow_id: str) -> SessionSnapshot | None:
+        record = self._records.get(workflow_id)
+        return record.controller.snapshot if record is not None else None
+
+    def voice_capture_surface_context(self, workflow_id: str) -> VoiceCaptureSurfaceContext | None:
+        return self._voice_capture_surface_context(workflow_id)
+
+    def voice_capture_review_target(
+        self, workflow_id: str, context: VoiceCaptureSurfaceContext | None = None,
+    ) -> VoiceDraftTarget | None:
+        return self._voice_review_target(workflow_id, context)
+
+    def request_voice_capture_attention(self, workflow_id: str) -> None:
+        self._request_attention(workflow_id, "語音輸入進行中", duration_ms=1500, warning=False)
 
     def _voice_review_target(
         self,
@@ -336,11 +267,21 @@ class WorkflowRuntimeModule:
         context = reader.voice_capture_surface_context(workflow_id)
         return context if context is not None and context.workflow_id == workflow_id else None
 
+    def bind_direct_output(self, output: ResultOutputRuntimeModule) -> None:
+        self._direct_output = output
+
     def bind_user_control(self, user_control: UserControlCoordinator) -> None:
         self._user_control = user_control
 
     def has_foreground_workflow(self) -> bool:
         return self._foreground_id in self._records
+
+    def unpinned_foreground_popup_id(self) -> str | None:
+        workflow_id = self._foreground_id
+        record = self._records.get(workflow_id) if workflow_id is not None else None
+        if record is None or record.presentation != "visible" or record.controller.snapshot.pinned:
+            return None
+        return workflow_id
 
     @property
     def foreground_workflow_id(self) -> str | None:
@@ -354,6 +295,8 @@ class WorkflowRuntimeModule:
         return self._entry_panel_block_reason(resolved)
 
     def _entry_panel_block_reason(self, action) -> str:
+        if action.output_mode == "popup_and_speech" and self._speech_coordinator is None:
+            return "目前無法朗讀。"
         provider_active = any(
             record.controller.snapshot.active_invocation_id is not None
             and record.controller.snapshot.status in {
@@ -394,6 +337,20 @@ class WorkflowRuntimeModule:
 
     def reject_shortcut_attempt(self) -> None:
         self._shortcut_intents.reject_attempt()
+
+    def start_focused_result_translation(self, action_id: str, press_type: PressType) -> bool:
+        workflow_id = self._foreground_id
+        record = self._records.get(workflow_id) if workflow_id is not None else None
+        if record is None or record.presentation != "visible" or workflow_id is None:
+            return False
+        context = self._workflow_context_reader.focused_result_context(workflow_id)
+        if context is None or context.workflow_id != workflow_id:
+            return False
+        target = self._input_targets.resolve(context)
+        if target.document is None:
+            return False
+        self.start_action(action_id, press_type, result_route="popup", input_target=target)
+        return True
 
     def cancel_shortcut_sequence(self) -> None:
         self._shortcut_intents.cancel()
@@ -439,6 +396,14 @@ class WorkflowRuntimeModule:
             return (operation_id,)
         return ()
 
+    def retire_hidden_direct_output(self) -> None:
+        visible = self._visible_record()
+        if visible is None:
+            return
+        workflow_id, record = visible
+        if record.direct is not None and record.direct.target is not None:
+            self._end(workflow_id, "cancel")
+
     def cancel_all_content_operations(self) -> tuple[str, ...]:
         return self.cancel_active_operations()
 
@@ -448,6 +413,8 @@ class WorkflowRuntimeModule:
                 command.action_id,
                 command.press_type,
                 result_route=command.result_route,
+                direct=command.english_direct_paste,
+                direct_origin=command.direct_origin,
             )
         elif isinstance(command, ExpireInputRecovery):
             controller = self.controller_for(command.workflow_id)
@@ -469,6 +436,7 @@ class WorkflowRuntimeModule:
                 return
             invocation, action = choice
             record.controller.begin_invocation(invocation, action)
+            record.replay_by_invocation[invocation.invocation_id] = None
             self._submit_invocation(
                 command.workflow_id, invocation.invocation_id,
                 lambda: self._execute_action.execute_invocation(action, invocation, record.controller, binding=record.binding),
@@ -491,6 +459,10 @@ class WorkflowRuntimeModule:
                 controller.toggle_pin()
         elif isinstance(command, FollowUp):
             self._follow_up(command)
+        elif isinstance(command, RegenerateResult):
+            self._regenerate(command)
+        elif isinstance(command, RefineVoiceDraftInPlace):
+            self._refine_voice_draft(command)
         elif isinstance(command, ActivateWorkflow):
             record = self._records.get(command.workflow_id)
             if record is not None and record.presentation == "visible":
@@ -508,6 +480,7 @@ class WorkflowRuntimeModule:
         elif isinstance(command, WorkflowAttentionCompleted):
             self._complete_attention(command)
         elif isinstance(command, WorkflowStepAccepted):
+            self._accept_direct_step(command)
             self._record_accepted_step(command)
 
     def stop(self) -> None:
@@ -526,10 +499,12 @@ class WorkflowRuntimeModule:
         action_id: str,
         press_type: PressType,
         *,
-        result_route: ResultRoute = "popup",
+        result_route: ResultRoute | None = None,
+        direct: bool = False,
+        direct_origin: ShortcutDirectOrigin | None = None,
         input_target: InputTarget | None = None,
         admission_origin: ActionAdmissionOrigin = "shortcut",
-        before_first_projection: Callable[[str], None] | None = None,
+        before_first_projection: Callable[[str], bool | None] | None = None,
     ) -> ActionStartAdmission:
         """Admit an Action, invoking the hook before any visible projection."""
         try:
@@ -540,6 +515,11 @@ class WorkflowRuntimeModule:
             reason = self._entry_panel_block_reason(action)
             if reason:
                 return ActionStartAdmission("blocked", "entry_panel_unavailable", reason)
+        result_route = result_route or action.output_mode
+        if result_route == "popup_and_speech" and self._speech_coordinator is None:
+            message = "目前無法朗讀。"
+            self._sequence_error(message, "請在啟用朗讀後再試一次。")
+            return ActionStartAdmission("blocked", "speech_unavailable", message)
         if self._personal_styles is not None:
             try:
                 action = self._personal_styles.bind(action)
@@ -552,6 +532,7 @@ class WorkflowRuntimeModule:
                 )
         command = StartAction(action_id, press_type, result_route)
         if result_route == "speech":
+            self.retire_hidden_direct_output()
             workflow_id = self._start_headless_action(
                 action,
                 command,
@@ -562,17 +543,32 @@ class WorkflowRuntimeModule:
             self._foreground_context(),
             action.external_fallback,
         )
-        if target.document is None and action.input_mode == "selection_or_clipboard" and self._input_resolver is not None:
-            target = replace(target, selection_request=self._input_resolver.begin_selection())
+        action_ref = EntryActionRef(action.id, command.press_type)
+        insert_ocr = direct and action_ref in OCR_INSERTION_ACTIONS
+        if target.document is None and self._input_resolver is not None:
+            if direct and direct_origin is not None:
+                target = replace(
+                    target, clipboard_image_sequence=direct_origin.clipboard_image_sequence if insert_ocr else None,
+                    selection_request=SelectionCaptureRequest(uuid.uuid4().hex, direct_origin.editor),
+                )
+            elif insert_ocr:
+                sequence = self._input_resolver.clipboard_image_sequence()
+                target = replace(
+                    target, clipboard_image_sequence=sequence,
+                    selection_request=self._input_resolver.begin_selection(),
+                )
+            elif action.input_mode == "selection_or_clipboard":
+                target = replace(target, selection_request=self._input_resolver.begin_selection())
         projection_prepared = False
+        focus_handoff_failed = False
 
         def prepare_first_projection(workflow_id: str) -> None:
-            nonlocal projection_prepared
+            nonlocal projection_prepared, focus_handoff_failed
             if projection_prepared:
                 return
             projection_prepared = True
             if before_first_projection is not None:
-                before_first_projection(workflow_id)
+                focus_handoff_failed = before_first_projection(workflow_id) is False
 
         document = target.document
         contextual = target.kind == "workflow_result" and document is not None
@@ -658,11 +654,38 @@ class WorkflowRuntimeModule:
             action.id,
             command.press_type,
             target,
+            result_route=result_route,
             workflow_id=workflow_id,
             parent_step_id=parent_step_id,
+            english_direct_paste=direct,
+            automatic_speech_generation=(
+                self._speech_coordinator.automatic_speech_generation
+                if result_route == "popup_and_speech" and self._speech_coordinator is not None
+                else None
+            ),
         )
+        intent = None
+        if direct and self._direct_output is not None:
+            intent = bind_english_paste(
+                invocation.invocation_id, target, self._direct_output.current_paste_target, self._read_direct_selection,
+                action=action_ref,
+            )
+            if controller.snapshot.pinned or contextual:
+                intent = EnglishPasteIntent(invocation.invocation_id, None, "目前使用既有 Pop-up，已保留預覽。")
+            elif focus_handoff_failed:
+                intent = EnglishPasteIntent(invocation.invocation_id, None, "無法將焦點交回原欄位，已改為預覽。")
+            intent = replace(intent, action=action_ref)
+            trial_trace("route_proof_bound" if intent.target is not None else "route_proof_unavailable")
+            if target.document is None:
+                captured = intent.captured_native_input()
+                if captured is not None:
+                    invocation = replace(invocation, input_target=replace(target, document=captured))
+        if record.direct is not None or intent is not None:
+            record = replace(record, direct=intent)
+            self._records[workflow_id] = record
         controller.begin_invocation(invocation, action)
         self._foreground_id = workflow_id
+        record.replay_by_invocation[invocation.invocation_id] = None
         self._submit_invocation(
             workflow_id,
             invocation.invocation_id,
@@ -732,7 +755,7 @@ class WorkflowRuntimeModule:
             previous.displayed_step_index >= 0
             and previous.steps[previous.displayed_step_index].action_id == CONTEXTUAL_QUESTION_ACTION_ID
             and previous.contextual_source_text
-            and previous.contextual_source_kind in {"selection", "clipboard"}
+            and previous.contextual_source_kind in {"selection", "clipboard", "voice_transcript"}
         ):
             continuation = FollowUpContinuation.for_contextual_question(
                 command.text.strip(),
@@ -794,16 +817,178 @@ class WorkflowRuntimeModule:
         )
         controller = record.controller
         controller.begin_invocation(invocation, action)
+        record.replay_by_invocation[invocation.invocation_id] = continuation
         self._submit_invocation(
             workflow_id,
             invocation.invocation_id,
-            lambda: self._execute_action.execute_follow_up_invocation(
+            lambda: self._execute_continuation(
                 continuation,
                 invocation,
                 controller,
-                binding=record.binding,
+                record,
             ),
         )
+
+    def _regenerate(self, command: RegenerateResult) -> None:
+        record = self._records.get(command.workflow_id)
+        if record is None or record.presentation != "visible":
+            return
+        prepared = record.controller.prepare_retry()
+        if prepared is None:
+            self._request_attention(
+                command.workflow_id,
+                "目前內容無法重新產生",
+                duration_ms=1500,
+                warning=True,
+            )
+            return
+        source_invocation_id, invocation, action = prepared
+        invocation = replace(invocation, result_route="popup")
+        continuation = record.replay_by_invocation.get(source_invocation_id)
+        if source_invocation_id == record.controller.snapshot.active_invocation_id:
+            self._provider_execution.cancel(source_invocation_id)
+        record.controller.begin_invocation(invocation, action)
+        record.replay_by_invocation[invocation.invocation_id] = continuation
+        if continuation is None:
+            work = lambda: self._execute_action.execute_invocation(
+                action,
+                invocation,
+                record.controller,
+                binding=record.binding,
+            )
+        else:
+            work = lambda: self._execute_continuation(
+                continuation,
+                invocation,
+                record.controller,
+                record,
+            )
+        self._submit_invocation(
+            command.workflow_id,
+            invocation.invocation_id,
+            work,
+        )
+
+    def _refine_voice_draft(self, command: RefineVoiceDraftInPlace) -> None:
+        record = self._records.get(command.workflow_id)
+        if record is None or record.presentation != "visible":
+            return
+        controller = record.controller
+        snapshot = controller.snapshot
+        origin = snapshot.voice_origin
+        if (
+            snapshot.status is not SessionStatus.VOICE_REVIEW
+            or origin is None
+            or snapshot.active_invocation_id is not None
+            or origin.revision != command.expected_revision
+        ):
+            return
+        text_length = len(origin.text)
+        start = max(0, min(command.selection_start, text_length))
+        end = max(0, min(command.selection_end, text_length))
+        if end <= start:
+            start, end = 0, text_length
+        selected_text = origin.text[start:end]
+        if not selected_text.strip():
+            return
+        target = controller.freeze_voice_insertion(start, end)
+        if target is None:
+            return
+        try:
+            action = self._actions.resolve(REFINE_VOICE_DRAFT_ACTION_ID, "short")
+        except ValueError as error:
+            self._sequence_error(str(error), "Check the Action configuration and try again.")
+            return
+        invocation = ActionInvocation(
+            uuid.uuid4().hex,
+            action.id,
+            action.press_type,
+            InputTarget(
+                "workflow_result",
+                InputDocument(selected_text, "voice_draft", workflow_id=command.workflow_id),
+            ),
+            workflow_id=command.workflow_id,
+        )
+        controller.begin_invocation(invocation, action)
+        record.replay_by_invocation[invocation.invocation_id] = None
+        self._submit_invocation(
+            command.workflow_id,
+            invocation.invocation_id,
+            lambda: self._execute_action.execute_refine_voice_draft_invocation(
+                action,
+                invocation,
+                controller,
+                binding=record.binding,
+                target=target,
+            ),
+        )
+
+    def _execute_continuation(
+        self,
+        continuation: FollowUpContinuation,
+        invocation: ActionInvocation,
+        controller: WorkflowController,
+        record: _WorkflowRecord,
+    ) -> Awaitable[None]:
+        return self._execute_action.execute_follow_up_invocation(
+            continuation,
+            invocation,
+            controller,
+            binding=record.binding,
+        )
+
+    def entry_panel_question_block_reason(self, target: InputTarget) -> str:
+        document = target.document
+        if document is None:
+            return "找不到可用的文字內容。"
+        if target.kind == "workflow_result":
+            record = self._records.get(document.workflow_id)
+            if record is None or record.presentation != "visible":
+                return "原本的內容已無法使用，請重新開啟選單。"
+            snapshot = record.controller.snapshot
+            if document.step_id not in {step.step_id for step in snapshot.steps} and not (
+                document.step_id == "voice-origin" and snapshot.status is SessionStatus.VOICE_REVIEW
+            ):
+                return "原本的內容已無法使用，請重新開啟選單。"
+            if not record.controller.can_open_question_composer:
+                return "目前內容還不能提問，請等處理完成。"
+            return ""
+        if document.image is not None or document.source not in {"selection", "clipboard", "voice_transcript"} or not document.text.strip():
+            return "找不到可用的文字內容。"
+        if len(document.text) > CONTEXTUAL_SOURCE_MAX_CHARS:
+            return "這段內容太長，請縮小選取範圍後再試一次。"
+        visible = self._visible_record()
+        if visible is not None and visible[1].controller.snapshot.pinned:
+            return "目前視窗已固定，請在該視窗中使用問題輸入欄。"
+        return ""
+
+    def open_contextual_question(
+        self,
+        *,
+        input_target: InputTarget,
+        before_first_projection: Callable[[str], None],
+    ) -> ActionStartAdmission:
+        """Admit a Panel question using its frozen source, without recapturing input."""
+        reason = self.entry_panel_question_block_reason(input_target)
+        if reason:
+            return ActionStartAdmission("blocked", "question_unavailable", reason)
+        document = input_target.document
+        assert document is not None
+        if input_target.kind == "workflow_result":
+            workflow_id = document.workflow_id
+            record = self._records[workflow_id]
+            before_first_projection(workflow_id)
+            if record.controller.request_question_composer() is None:
+                return ActionStartAdmission("blocked", "question_unavailable", "目前內容還不能提問。")
+            self._foreground_id = workflow_id
+        else:
+            if not self._replace_unpinned_visible_workflow():
+                return ActionStartAdmission("blocked", "pinned_workflow", "目前視窗已固定。")
+            workflow_id, capture_id, controller, _token = self._create_contextual_question(
+                before_first_projection,
+            )
+            controller.complete_contextual_source_capture(capture_id, document)
+        return ActionStartAdmission("accepted", workflow_id=workflow_id)
 
     def _open_contextual_question(self) -> None:
         visible = self._visible_record()
@@ -835,29 +1020,8 @@ class WorkflowRuntimeModule:
             self._sequence_error("目前視窗已固定。", "請在該視窗中直接使用問題輸入欄。")
             return
 
-        workflow_id = uuid.uuid4().hex
-        capture_id = uuid.uuid4().hex
         selection_request = self._input_resolver.begin_selection()
-        controller = self._new_controller(
-            SessionSnapshot(
-                workflow_id,
-                0,
-                SessionStatus.CREATED,
-                CONTEXTUAL_QUESTION_ACTION_ID,
-                "問這段",
-                self._provider_configuration.active_binding.model,
-                status_text="準備讀取內容…",
-            ),
-            "visible",
-        )
-        self._register(
-            workflow_id,
-            controller,
-            self._provider_configuration.active_binding,
-            "visible",
-        )
-        self._foreground_id = workflow_id
-        token = controller.begin_contextual_source_capture(capture_id)
+        workflow_id, capture_id, controller, token = self._create_contextual_question()
         resolver = self._input_resolver
 
         def capture() -> None:
@@ -892,6 +1056,36 @@ class WorkflowRuntimeModule:
                 capture_id,
                 "無法開始讀取反白或剪貼簿內容。",
             ))
+
+    def _create_contextual_question(
+        self,
+        before_first_projection: Callable[[str], None] | None = None,
+    ) -> tuple[str, str, WorkflowController, CancellationToken]:
+        workflow_id = uuid.uuid4().hex
+        capture_id = uuid.uuid4().hex
+        if before_first_projection is not None:
+            before_first_projection(workflow_id)
+        controller = self._new_controller(
+            SessionSnapshot(
+                workflow_id,
+                0,
+                SessionStatus.CREATED,
+                CONTEXTUAL_QUESTION_ACTION_ID,
+                "問這段",
+                self._provider_configuration.active_binding.model,
+                status_text="準備讀取內容…",
+            ),
+            "visible",
+        )
+        self._register(
+            workflow_id,
+            controller,
+            self._provider_configuration.active_binding,
+            "visible",
+        )
+        self._foreground_id = workflow_id
+        token = controller.begin_contextual_source_capture(capture_id)
+        return workflow_id, capture_id, controller, token
 
     def _complete_contextual_source(self, command: ContextualSourceCaptured) -> None:
         record = self._records.get(command.workflow_id)
@@ -934,7 +1128,7 @@ class WorkflowRuntimeModule:
         if (
             snapshot.status is not SessionStatus.CONTEXT_QUESTION
             or not snapshot.contextual_source_text
-            or snapshot.contextual_source_kind not in {"selection", "clipboard"}
+            or snapshot.contextual_source_kind not in {"selection", "clipboard", "voice_transcript"}
         ):
             return
         continuation = FollowUpContinuation.for_contextual_question(
@@ -1006,6 +1200,11 @@ class WorkflowRuntimeModule:
         if record is not None and record.controller.snapshot.revision < snapshot.revision:
             return
         if presentation == "visible":
+            if record is not None and record.direct is not None:
+                if snapshot.status in {SessionStatus.FAILED, SessionStatus.STOPPED, SessionStatus.AWAITING_INPUT_CHOICE}:
+                    self._records[snapshot.session_id] = replace(record, direct=None)
+                elif record.direct.target is not None:
+                    return
             self._view.render(snapshot)
         elif snapshot.status == SessionStatus.FAILED:
             self._sequence_error(snapshot.error, "Check the active model and try again.")
@@ -1043,6 +1242,71 @@ class WorkflowRuntimeModule:
             if record.presentation == "visible":
                 return workflow_id, record
         return None
+
+    def _preview_direct(self, workflow_id: str, record: _WorkflowRecord, reason: str, *, trial_reason: str) -> None:
+        if record.direct is None:
+            return
+        trial_trace(f"workflow_preview_{trial_reason}")
+        self._records[workflow_id] = replace(record, direct=None)
+        if record.controller.preview_instead_of_paste(record.direct.step_id, reason):
+            self._request_attention(workflow_id, reason, duration_ms=6500)
+
+    def _accept_direct_step(self, command: WorkflowStepAccepted) -> None:
+        record = self._records.get(command.workflow_id)
+        output = self._direct_output
+        if record is None or record.direct is None or output is None:
+            return
+        intent = record.direct
+        snapshot = record.controller.snapshot
+        if (intent.operation_id or command.step_id != intent.step_id
+                or snapshot.status != SessionStatus.COMPLETED or snapshot.result_completeness != "complete"
+                or snapshot.displayed_step_index < 0 or not snapshot.steps):
+            return
+        step = snapshot.steps[snapshot.displayed_step_index]
+        if step.step_id != command.step_id or not step.result_text.strip():
+            return
+        reason = intent.preview_reason(step, output.current_paste_target)
+        if reason or intent.target is None or self._foreground_id != command.workflow_id:
+            if intent.reason:
+                trial_reason = "initial_admission"
+            elif self._foreground_id != command.workflow_id:
+                trial_reason = "superseded"
+            elif intent.target is None or output.current_paste_target != replace(intent.target, direct_selection=None):
+                trial_reason = "target_revalidation"
+            elif step.input_source != "selection":
+                trial_reason = "input_source"
+            elif not step.provider_text_unchanged or step.output_profile != "plain_text":
+                trial_reason = "result_format"
+            elif intent.target.direct_selection and intent.target.direct_selection.text != step.input_text:
+                trial_reason = "input_text_mismatch"
+            else:
+                trial_reason = "result_contract"
+            self._preview_direct(command.workflow_id, record, reason or "原工作流程已切換，已改為預覽。", trial_reason=trial_reason)
+            return
+        trial_trace("route_dispatch_requested")
+        operation_id = uuid.uuid4().hex
+        self._records[command.workflow_id] = replace(record, direct=replace(intent, operation_id=operation_id))
+        start = output.paste_english(command.workflow_id, step.step_id, operation_id, intent.replacement_text(step), intent.target)
+        if start.failure is not None:
+            self._preview_direct(command.workflow_id, record, f"{start.failure} 已改為預覽。", trial_reason="output_admission")
+
+    def finish_direct_paste(self, command: PasteOperationCompleted) -> None:
+        record = self._records.get(command.workflow_id)
+        if (record is None or record.direct is None or not record.direct.operation_id
+                or record.direct.operation_id != command.operation_id
+                or command.origin != WorkflowOrigin(command.workflow_id, record.direct.step_id)):
+            return
+        outcome = command.outcome
+        trial_trace(f"dispatch_complete_{outcome.state}_{outcome.cleanup}_{outcome.reason or 'none'}")
+        if outcome.needs_review:
+            self._preview_direct(command.workflow_id, record, outcome.message, trial_reason="dispatch_review")
+            return
+        if outcome.delivery == "dispatched_unconfirmed" or outcome.state == "cancelled":
+            self._end(command.workflow_id, "release")
+            if self._notifier is not None and outcome.state == "cancelled":
+                self._notifier.notify("ClipAI", "已取消貼上。")
+            return
+        self._preview_direct(command.workflow_id, record, (outcome.message or "無法確認原欄位。") + " 已改為預覽。", trial_reason=f"dispatch_{outcome.reason or outcome.state}")
 
     def _record_accepted_step(self, command: WorkflowStepAccepted) -> None:
         if self._recent_actions is None:
@@ -1126,6 +1390,8 @@ class WorkflowRuntimeModule:
             return
         if self._foreground_id == workflow_id:
             self._foreground_id = None
+        if record.direct and record.direct.operation_id and disposition != "release" and self._direct_output:
+            self._direct_output.close_workflow(workflow_id)
         active_id = record.controller.snapshot.active_invocation_id
         capture_id = record.controller.snapshot.contextual_source_capture_id
         if disposition == "cancel":

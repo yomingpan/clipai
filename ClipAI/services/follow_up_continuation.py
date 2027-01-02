@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
-from ClipAI.core.models import InputDocument, LLMMessage, LLMRequest, ResolvedAction, WorkflowStep
+from ClipAI.core.models import ContextualSourceKind, InputDocument, LLMMessage, LLMRequest, ResolvedAction, WorkflowStep
 
 
 FOLLOW_UP_HISTORY_LIMIT = 3
@@ -37,7 +37,7 @@ class _VoiceDraftRoot:
 @dataclass(frozen=True)
 class _ContextualQuestionRoot:
     source_text: str
-    source_kind: Literal["selection", "clipboard"]
+    source_kind: ContextualSourceKind
     history: tuple[WorkflowStep, ...]
 
 
@@ -79,7 +79,7 @@ class FollowUpContinuation:
         cls,
         question: str,
         source_text: str,
-        source_kind: Literal["selection", "clipboard"],
+        source_kind: ContextualSourceKind,
         *,
         history: tuple[WorkflowStep, ...] = (),
     ) -> FollowUpContinuation:
@@ -90,12 +90,19 @@ class FollowUpContinuation:
         )
 
     @property
-    def input_source(self) -> Literal["selection", "clipboard", "workflow_result", "voice_draft"]:
+    def input_source(self) -> ContextualSourceKind | Literal["workflow_result", "voice_draft"]:
         if isinstance(self._root, _VoiceDraftRoot):
             return "voice_draft"
         if isinstance(self._root, _ContextualQuestionRoot):
             return self._root.source_kind
         return "workflow_result"
+
+    @property
+    def action_source_text(self) -> str:
+        """Use the same frozen root as the first user message, never the question."""
+        if isinstance(self._root, _ActionResultRoot):
+            return self._root.history[0].input_text
+        return ""
 
     @property
     def parent_step_id(self) -> str | None:

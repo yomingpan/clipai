@@ -149,6 +149,27 @@ def test_invalid_selected_entry_panel_resource_falls_back_without_mixing_packs(
     assert result.bundle.entry_panel.categories[0].flagship[0].label == "翻譯成繁體中文"
 
 
+def test_checkout_with_stale_crlf_resources_preserves_catalog_and_files(tmp_path) -> None:
+    config_dir = _copy_config(tmp_path)
+    store = SelectionStore()
+    expected = _bootstrap(config_dir, store)
+    resource = config_dir / "language_packs" / "zh-TW" / "app.yaml"
+    crlf = resource.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    resource.write_bytes(crlf)
+
+    actual = _bootstrap(config_dir, store)
+
+    assert actual.bundle.action_language == expected.bundle.action_language
+    assert actual.state == expected.state
+    assert resource.read_bytes() == crlf
+
+    resource.write_bytes(crlf + b"# changed\r\n")
+    with pytest.raises(ActionLanguagePackError) as caught:
+        _bootstrap(config_dir, store)
+    assert caught.value.reason == "checksum_mismatch"
+    assert "app.yaml" in str(caught.value)
+
+
 def test_invalid_default_pack_remains_a_fatal_startup_error(tmp_path) -> None:
     config_dir = _copy_config(tmp_path)
     manifest = config_dir / "language_packs" / "zh-TW" / "manifest.yaml"

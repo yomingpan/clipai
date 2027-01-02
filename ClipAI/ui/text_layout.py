@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 
 # Tk's ``word`` wrapping on Windows only treats ASCII whitespace as a reliable
 # break. Invisible separators make that space reversible in canonical text.
@@ -13,6 +14,86 @@ _ASCII_TOKEN = frozenset("._-:/?&=#%@+~")
 _OPENING_PUNCTUATION = frozenset("([{<（〔［｛〈《「『【〖")
 _CLOSING_PUNCTUATION = frozenset(")]}>）〕］｝〉》」』、】【〗、，。！？；：")
 _LATIN_ISLAND = re.compile(r"[A-Za-z0-9]+(?:[ \t]+[A-Za-z0-9]+)*")
+_ASCII_OPENING = re.escape("".join(sorted(char for char in _OPENING_PUNCTUATION if char.isascii())) + "\n")
+_ASCII_CLOSING = re.escape("".join(sorted(char for char in _CLOSING_PUNCTUATION if char.isascii())) + "\n")
+_ASCII_TOKEN_CLASS = "A-Za-z0-9" + re.escape("".join(sorted(_ASCII_TOKEN)))
+# An interior ASCII boundary may break unless it touches prohibited
+# punctuation, a newline, or the interior of a token.
+_ASCII_BREAK = re.compile(
+    rf"(?<=[^{_ASCII_OPENING}])(?=[^{_ASCII_CLOSING}])"
+    rf"(?!(?<=[{_ASCII_TOKEN_CLASS}])(?=[{_ASCII_TOKEN_CLASS}]))"
+)
+
+
+def fit_tile_title(text: str, *, width: float, measure: Callable[[str], float]) -> str:
+    """Fit display copy into two measured lines without changing canonical text."""
+    clusters: list[str] = []
+    for char in text.replace("\n", " ").strip():
+        if clusters and _joins_grapheme(clusters[-1][-1], char):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    if not clusters:
+        return ""
+    full_title = "".join(clusters)
+    full_width = measure(full_title)
+    if full_width <= width:
+        return full_title
+
+    balanced_lines: list[tuple[float, str, str]] = []
+    if full_width <= width * 2 + measure(" "):
+        for index in range(1, len(clusters)):
+            left_edge, right_edge = clusters[index - 1][-1], clusters[index][0]
+            if _is_ascii_token_char(left_edge) and _is_ascii_token_char(right_edge):
+                continue
+            first = "".join(clusters[:index]).rstrip()
+            second = "".join(clusters[index:]).lstrip()
+            if not first or not second:
+                continue
+            first_width, second_width = measure(first), measure(second)
+            if first_width <= width and second_width <= width:
+                balanced_lines.append((abs(first_width - second_width), first, second))
+    if balanced_lines:
+        _, first, second = min(balanced_lines, key=lambda candidate: candidate[0])
+        return f"{first}\n{second}"
+
+    lines = []
+    for index in range(2):
+        remaining = "".join(clusters)
+        if measure(remaining) <= width:
+            lines.append(remaining)
+            break
+        suffix = "…" if index else ""
+        count = 0
+        while count < len(clusters) and measure("".join(clusters[:count+1])+suffix) <= width:
+            count += 1
+        lines.append("".join(clusters[:count]).rstrip()+suffix)
+        clusters = clusters[count:]
+    return "\n".join(lines)
+
+
+def fit_single_line_text(text: str, *, width: float, measure: Callable[[str], float]) -> str:
+    """Keep a display-only preview within one measured line."""
+    single_line = " ".join(text.split())
+    if measure(single_line) <= width:
+        return single_line
+    if measure("…") > width:
+        return ""
+
+    clusters: list[str] = []
+    for char in single_line:
+        if clusters and _joins_grapheme(clusters[-1][-1], char):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    low, high = 0, len(clusters)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if measure("".join(clusters[:middle]) + "…") <= width:
+            low = middle
+        else:
+            high = middle - 1
+    return "".join(clusters[:low]).rstrip() + "…"
 
 
 def strip_display_break_hints(text: str) -> str:
@@ -45,6 +126,8 @@ def strip_display_break_hint_boundaries(
 
 def add_display_break_hints(text: str) -> str:
     """Add reversible Tk break opportunities without changing semantic text."""
+    if text.isascii():
+        return _ASCII_BREAK.sub(DISPLAY_BREAK_HINT, text)
     canonical = strip_display_break_hints(text)
     protected_spaces = _embedded_latin_space_boundaries(canonical)
     rendered: list[str] = []

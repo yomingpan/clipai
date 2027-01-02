@@ -164,6 +164,12 @@ class PopupControl:
     def focused_inside(self) -> bool:
         return self._transitions.focused_inside
 
+    def accepts_result_keyboard_action(self) -> bool:
+        if self._disposed or not self._transitions.accepts_result_keyboard_action:
+            return False
+        native_foreground, toolkit_focused = self._focus_evidence()
+        return native_foreground and toolkit_focused
+
     @property
     def owns_focus(self) -> bool:
         return self._transitions.owns_focus

@@ -1,13 +1,28 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from ClipAI.core.models import ActionFeedbackRecord, ActionLanguagePackSelectionRead, ActionLanguagePackSelectionState, ActiveWorkflowContext, ApplicationStatus, DisplayMetrics, EntryPanelSnapshot, EnvironmentSetting, ExternalWindowActivationOutcome, ExternalWindowRef, GuidancePreferences, ImageContent, LLMProviderEvent, LLMRequest, ModelSelectionState, ModifierHoldId, OperationKind, OutputOperationResult, PasteDispatchReceipt, PasteTarget, PersonalStyleCollection, PersonalStyleState, ProviderSelectionState, ProviderSettingsState, ShortcutGuideSnapshot, ShortcutObservationSnapshot, SpeechRequest, SpeechSpeedState, UserFacingError, UserPreferences, WorkflowAttention
+from ClipAI.core.models import ExternalWindowWaitPolicy, InlineInputMode, InlineInputModeState, PopupOpacityState, PasteOutcome
+from ClipAI.core.models import ActionFeedbackRecord, ActionLanguagePackSelectionRead, ActionLanguagePackSelectionState, ActiveWorkflowContext, ApplicationStatus, DisplayMetrics, EntryPanelSnapshot, EnvironmentSetting, ExternalWindowActivationOutcome, ExternalWindowRef, GuidancePreferences, ImageContent, LLMProviderEvent, LLMRequest, ManagedUpdatePresentation, ModelSelectionState, ModifierHoldId, OperationKind, OutputOperationResult, PasteDispatchReceipt, PasteTarget, PersonalStyleCollection, PersonalStyleState, ProviderSelectionState, ProviderSettingsState, ShortcutGuideSnapshot, ShortcutObservationSnapshot, SpeechRequest, SpeechSpeedState, UserFacingError, UserPreferences, WorkflowAttention
 from ClipAI.core.state import CancellationToken, SessionSnapshot
 from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource
-from ClipAI.core.voice import VoiceCaptureId, VoiceCaptureSurfaceContext, VoiceEngineEvent, VoiceLanguage, VoiceProjection, VoiceSetupId
+from ClipAI.core.models import ShortcutOutputSettingsState
+from ClipAI.core.voice import InlineDictationView, VoiceCaptureId, VoiceCaptureSurfaceContext, VoiceEngineEvent, VoiceLanguage, VoiceProjection, VoiceSetupId
+
+
+@dataclass(frozen=True)
+class RuntimeActivity:
+    queue_depth: int
+    last_enqueued_at: float
+    last_drained_at: float
+    shortcut_press_active: bool
+
+
+class RuntimeActivityReader(Protocol):
+    def current(self) -> RuntimeActivity: ...
 
 
 class LLMProvider(Protocol):
@@ -35,6 +50,8 @@ class ClipboardTransactionStore(ClipboardStore, Protocol[ClipboardSnapshotT]):
     def snapshot(self) -> ClipboardSnapshotT: ...
 
     def write_transient_text(self, text: str) -> None: ...
+
+    def write_transient_if_unchanged(self, text: str, expected_sequence: int) -> int: ...
 
     def sequence_number(self) -> int: ...
 
@@ -70,7 +87,9 @@ class WorkflowAttentionPresenter(Protocol):
 
 
 class EntryPanelPresenter(Protocol):
-    def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> None: ...
+    def present_entry_panel(self, snapshot: EntryPanelSnapshot | None) -> bool | None: ...
+
+    def handoff_entry_panel_focus(self, panel_id: str, target: ExternalWindowRef) -> bool: ...
 
     def transition_entry_panel_to_popup(
         self,
@@ -86,14 +105,21 @@ class ApplicationView(ResultPresenter, Protocol):
 
     def stop(self) -> None: ...
 
+    def show_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None: ...
+
+    def set_shortcut_output_settings(self, state: ShortcutOutputSettingsState) -> None: ...
+
+    def close_shortcut_output_settings(self) -> None: ...
+
     def present_paste_target(self, target: PasteTarget | None) -> None: ...
 
     def show_about(self) -> None: ...
 
     def close_about(self) -> None: ...
 
-    def open_github(self, url: str) -> None: ...
+    def set_managed_update(self, state: ManagedUpdatePresentation) -> None: ...
 
+    def open_github(self, url: str) -> None: ...
 
 
 class OutputOperationPresenter(Protocol):
@@ -102,6 +128,8 @@ class OutputOperationPresenter(Protocol):
 
 class WorkflowContextReader(Protocol):
     def workflow_context(self, workflow_id: str) -> ActiveWorkflowContext | None: ...
+
+    def focused_result_context(self, workflow_id: str) -> ActiveWorkflowContext | None: ...
 
 
 class VoiceCaptureContextReader(Protocol):
@@ -165,12 +193,18 @@ class ExternalWindowActivator(Protocol):
         self,
         target: ExternalWindowRef,
         cancellation: CancellationToken,
+        *,
+        wait_policy: ExternalWindowWaitPolicy | None = None,
+        on_waiting: Callable[[], None] | None = None,
     ) -> ExternalWindowActivationOutcome: ...
 
     def confirm(
         self,
         target: ExternalWindowRef,
         cancellation: CancellationToken | None = None,
+        *,
+        wait_policy: ExternalWindowWaitPolicy | None = None,
+        on_waiting: Callable[[], None] | None = None,
     ) -> ExternalWindowActivationOutcome: ...
 
 
@@ -216,6 +250,14 @@ class SpeechSpeedPresenter(Protocol):
     def set_speech_speed(self, state: SpeechSpeedState) -> None: ...
 
 
+class PopupOpacityPresenter(Protocol):
+    def set_popup_opacity(self, state: PopupOpacityState) -> None: ...
+
+
+class InlineInputModePresenter(Protocol):
+    def set_inline_input_mode(self, state: InlineInputModeState) -> None: ...
+
+
 class ShortcutGuidePresenter(Protocol):
     def show_shortcut_guide(self, snapshot: ShortcutGuideSnapshot) -> None: ...
 
@@ -241,6 +283,8 @@ class OperationHandle(Protocol):
 
 
 class OperationTracker(Protocol):
+    def set_ready(self, ready: bool) -> None: ...
+
     def start(self, operation_id: str, kind: OperationKind) -> OperationHandle: ...
 
     def report_waiting(self) -> None: ...
@@ -269,8 +313,16 @@ class PointerPressReader(Protocol):
     def poll(self) -> tuple[int, int] | None: ...
 
 
+class KeyboardStateReader(Protocol):
+    """Read a normalized physical key token; None means unavailable."""
+
+    def __call__(self, token: str) -> bool | None: ...
+
+
 class NativeWindowSurface(Protocol):
     """Native facts and operations for one toolkit-owned top-level window."""
+
+    def set_process_taskbar_identity(self, app_id: str) -> bool: ...
 
     def hide_from_task_switcher(self, toolkit_child_id: int) -> bool: ...
 
@@ -278,7 +330,25 @@ class NativeWindowSurface(Protocol):
 
     def show_without_activation(self, toolkit_child_id: int) -> bool: ...
 
+    def prevent_click_activation(self, toolkit_child_id: int) -> bool: ...
+
+    def capture_screen_rgb(self, x: int, y: int, width: int, height: int) -> bytes | None:
+        """Return exactly width * height RGB pixels in memory, or no capture."""
+        ...
+
     def owns_foreground(self, toolkit_child_id: int) -> bool: ...
+
+    def handoff_foreground(self, toolkit_child_id: int, target: ExternalWindowRef) -> bool: ...
+
+    def set_ime_composition_font(
+        self,
+        toolkit_child_id: int,
+        *,
+        family: str,
+        height: int,
+        weight: int,
+        italic: bool,
+    ) -> bool: ...
 
     def install_icon(self, toolkit_child_id: int, icon_path: Path) -> tuple[int, ...]: ...
 
@@ -340,3 +410,14 @@ class VoiceSetupPresenter(Protocol):
     def close_voice_setup(self) -> None: ...
 
     def set_voice_projection(self, projection: VoiceProjection) -> None: ...
+
+
+class InlineDictationPresenter(Protocol):
+    def open_inline_dictation(
+        self, interaction_id: str = "", mode: InlineInputMode = "choice",
+        *, popup_workflow_id: str | None = None,
+    ) -> None: ...
+
+    def present_inline_dictation(self, view: InlineDictationView) -> None: ...
+
+    def close_inline_dictation(self, *, interaction_id: str = "") -> None: ...

@@ -7,7 +7,7 @@ import os
 import threading
 from typing import Any
 
-from ClipAI.core.models import PasteTarget
+from ClipAI.core.models import ExternalWindowRef, PasteTarget
 from ClipAI.platform.win32_api import WinEventProc, configure_win32_api
 
 
@@ -40,6 +40,9 @@ class WindowsForegroundWindowMonitor:
         self._hook: Any | None = None
         self._callback_ref: Any | None = None
         self._sequence = 0
+        self._external_focus_epoch = 0
+        self._external_identity: tuple[int, int, str, str] | None = None
+        self._latest_external_target: PasteTarget | None = None
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -60,6 +63,34 @@ class WindowsForegroundWindowMonitor:
             raise OSError("Could not monitor the Windows foreground window.")
         self._hook = hook
         self.capture_foreground_target()
+
+    @property
+    def latest_external_target(self) -> PasteTarget | None:
+        with self._lock:
+            return self._latest_external_target
+
+    def is_same_external_visit(self, expected: PasteTarget) -> bool:
+        current = self.latest_external_target
+        return bool(
+            current and expected.external_focus_epoch
+            and current.external_focus_epoch == expected.external_focus_epoch
+            and current.window_token == expected.window_token and current.process_id == expected.process_id
+        )
+
+    def confirm_external_source(self, source: ExternalWindowRef) -> PasteTarget | None:
+        """Bind a frozen editor to the current foreground without waiting for WinEvent."""
+        try:
+            handle = int(self._user32.GetForegroundWindow())
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+        if not handle or source.window_token != f"hwnd:{handle:x}":
+            return None
+        current = self.latest_external_target
+        if current is None or current.window_token != source.window_token or current.process_id != source.process_id:
+            current = self._observe(handle)
+        if current is None or current.process_id != source.process_id:
+            return None
+        return current
 
     def capture_foreground_target(self) -> PasteTarget | None:
         """Capture the external foreground target at an explicit user intent."""
@@ -108,13 +139,19 @@ class WindowsForegroundWindowMonitor:
         with self._lock:
             self._sequence += 1
             sequence = self._sequence
-        target = PasteTarget(
-            window_token=f"hwnd:{handle:x}",
-            process_id=process_id,
-            application_name=application_name,
-            window_title=window_title,
-            observation_sequence=sequence,
-        )
+            identity = (handle, process_id, application_name, window_title)
+            if identity != self._external_identity:
+                self._external_identity = identity
+                self._external_focus_epoch = sequence
+            target = PasteTarget(
+                window_token=f"hwnd:{handle:x}",
+                process_id=process_id,
+                application_name=application_name,
+                window_title=window_title,
+                observation_sequence=sequence,
+                external_focus_epoch=self._external_focus_epoch,
+            )
+            self._latest_external_target = target
         self._callback(target)
         return target
 
@@ -133,7 +170,7 @@ def _read_windows_target(handle: int, own_process_id: int) -> tuple[int, str, st
     if not process_id.value or process_id.value == own_process_id:
         return None
     title = _window_title(user32, handle)
-    application_name = _process_name(process_id.value)
+    application_name = process_executable_name(process_id.value, unavailable="Windows app")
     return process_id.value, application_name, title
 
 
@@ -149,24 +186,41 @@ def _window_title(user32, handle: int) -> str:
         return ""
 
 
-def _process_name(process_id: int) -> str:
-    kernel32 = ctypes.windll.kernel32
-    configure_win32_api(ctypes.windll.user32, kernel32)
+def foreground_executable_name() -> str:
+    """Read only the current foreground process identity."""
+    try:
+        user32 = ctypes.windll.user32
+        configure_win32_api(user32, ctypes.windll.kernel32)
+        window = user32.GetForegroundWindow()
+        pid = ctypes.c_ulong()
+        if window and user32.GetWindowThreadProcessId(window, ctypes.byref(pid)):
+            return process_executable_name(pid.value, unavailable="")
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return ""
+
+
+def process_executable_name(process_id: int, *, unavailable: str = "unavailable") -> str:
+    if process_id <= 0:
+        return unavailable
+    kernel32 = None
     handle = None
     try:
+        kernel32 = ctypes.windll.kernel32
+        configure_win32_api(ctypes.windll.user32, kernel32)
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, process_id)
         if not handle:
-            return "Windows app"
+            return unavailable
         size = ctypes.c_ulong(32768)
         buffer = ctypes.create_unicode_buffer(size.value)
         if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-            return "Windows app"
-        return Path(buffer.value).stem or "Windows app"
-    except (AttributeError, OSError, TypeError, ValueError):
-        return "Windows app"
+            return unavailable
+        return Path(buffer.value).stem or unavailable
+    except Exception:
+        return unavailable
     finally:
         if handle:
             try:
                 kernel32.CloseHandle(handle)
-            except (AttributeError, OSError, TypeError, ValueError):
+            except Exception:
                 pass

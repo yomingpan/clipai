@@ -8,7 +8,7 @@ from typing import Literal
 
 from ClipAI.core.commands import PasteOperationCompleted
 from ClipAI.core.errors import CancelledError, PASTE_FAILURE_MESSAGES, PasteFailure
-from ClipAI.core.models import PasteDispatchReceipt, PasteOutcome, PasteRequest
+from ClipAI.core.models import PasteDispatchReceipt, PasteOutcome, PasteRequest, PasteTarget, DirectSelection, WorkflowOrigin
 from ClipAI.core.ports import TargetedPasteOutput
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.clipboard_transaction import ClipboardTransactionCoordinator, TemporaryTextResult
@@ -26,12 +26,26 @@ class PasteOperationCoordinator:
         clipboard_transactions: ClipboardTransactionCoordinator,
         dispatcher: TargetedPasteOutput,
         completion_sink: Callable[[PasteOperationCompleted], None],
+        direct_target_is_current: Callable[[PasteTarget], bool] | None = None,
+        uia_selection_dispatch: Callable[[DirectSelection, PasteRequest, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
+        uia_fixture_dispatch: Callable[[DirectSelection, PasteRequest, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
+        native_edit_dispatch: Callable[[DirectSelection, str, CancellationToken], PasteDispatchReceipt] | None = None,
+        word_dispatch: Callable[[DirectSelection, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
     ) -> None:
         self._clipboard_transactions = clipboard_transactions
         self._dispatcher = dispatcher
+        self._word_dispatch = word_dispatch
+        self._native_edit_dispatch = native_edit_dispatch
+        self._uia_fixture_dispatch = uia_fixture_dispatch
+        self._uia_selection_dispatch = uia_selection_dispatch
+        self._direct_target_is_current = direct_target_is_current
         self._completion_sink = completion_sink
         self._active: _ActivePaste | None = None
         self._lock = threading.RLock()
+
+    def has_active(self) -> bool:
+        with self._lock:
+            return self._active is not None
 
     def admit(self, request: PasteRequest) -> bool:
         with self._lock:
@@ -50,6 +64,7 @@ class PasteOperationCoordinator:
                         str(failure),
                         failure.reason,
                     ),
+                    request.origin,
                 )
             else:
                 self._active = _ActivePaste(request)
@@ -92,12 +107,53 @@ class PasteOperationCoordinator:
             request.target.process_id,
         )
         try:
-            transaction = self._clipboard_transactions.use_temporary_text(
-                request.operation_id,
-                request.text,
-                lambda: self._dispatch(active),
-                active.cancellation,
-            )
+            proof = request.target.direct_selection
+            direct = isinstance(request.origin, WorkflowOrigin) and request.origin.direct_step_id
+            if direct or proof is not None:
+                if (not direct or proof is None
+                        or request.origin.workflow_id != request.workflow_id
+                        or proof.application != request.target.application_name.casefold()
+                        or proof.source.window.window_token != request.target.window_token
+                        or proof.source.window.process_id != request.target.process_id):
+                    raise PasteFailure("target_changed", "無法驗證原選取欄位。")
+                if self._direct_target_is_current is not None and not self._direct_target_is_current(request.target):
+                    raise PasteFailure("target_changed", "原視窗在等待結果時已切換，已改為預覽。")
+                if proof.method == "native_edit" and self._native_edit_dispatch is not None:
+                    try:
+                        receipt = self._native_edit_dispatch(proof, request.text, active.cancellation)
+                        transaction = TemporaryTextResult(value=receipt)
+                    except (CancelledError, PasteFailure) as error:
+                        transaction = TemporaryTextResult(error=error)
+                elif proof.method == "uia_selection" and self._uia_selection_dispatch is not None:
+                    dispatch = self._uia_selection_dispatch
+                    transaction = self._clipboard_transactions.use_temporary_text(
+                        request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                        guarded_work=lambda owns: dispatch(
+                            proof, request, active.cancellation,
+                            lambda: (
+                                (self._direct_target_is_current is None or self._direct_target_is_current(request.target))
+                                and owns()
+                            ),
+                        ),
+                        plain_text_only=True,
+                    )
+                elif proof.method == "uia_fixture" and self._uia_fixture_dispatch is not None:
+                    transaction = self._clipboard_transactions.use_temporary_text(
+                        request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                        guarded_work=lambda owns: self._uia_fixture_dispatch(proof, request, active.cancellation, owns),
+                    )
+                elif proof.method == "word_range" and proof.application == "winword" and self._word_dispatch is not None:
+                    dispatch = self._word_dispatch
+                    transaction = self._clipboard_transactions.use_temporary_text(
+                        request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                        guarded_work=lambda owns: dispatch(proof, active.cancellation, owns),
+                    )
+                else:
+                    raise PasteFailure("target_changed", "尚未確認此版本可一次復原。")
+            else:
+                transaction = self._clipboard_transactions.use_temporary_text(
+                    request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                )
             logger.info(
                 "Paste trace stage=cleanup operation_id=%s workflow_id=%s "
                 "cleanup=%s dispatch_receipt=%s cancelled=%s error_type=%s",
@@ -133,6 +189,8 @@ class PasteOperationCoordinator:
 
     def _dispatch(self, active: _ActivePaste) -> PasteDispatchReceipt:
         request = active.request
+        if request.target.direct_selection is not None:
+            raise PasteFailure("target_changed", "直接貼上不可切換至目前游標。")
         logger.info(
             "Paste trace stage=dispatch_started operation_id=%s workflow_id=%s "
             "target_window=%s target_process_id=%s",
@@ -216,6 +274,7 @@ class PasteOperationCoordinator:
             active.request.operation_id,
             active.request.workflow_id,
             outcome,
+            active.request.origin,
         )
         with self._lock:
             active.state = "completed"
@@ -263,7 +322,10 @@ def _paste_outcome(result: TemporaryTextResult[PasteDispatchReceipt]) -> PasteOu
         message = result.value.detail or "Paste command was sent, but the target application cannot confirm completion. Check the target before trying again."
         if result.cleanup == "external_change":
             message += " The clipboard changed externally, so ClipAI did not overwrite it."
-        return PasteOutcome("dispatched_unconfirmed", delivery, result.cleanup, message)
+        return PasteOutcome(
+            "dispatched_unconfirmed", delivery, result.cleanup, message,
+            needs_review=result.value.needs_review,
+        )
     if result.cancelled or isinstance(result.error, CancelledError):
         return PasteOutcome("cancelled", "not_dispatched", result.cleanup)
     return _failed_outcome(result.error, cleanup=result.cleanup)

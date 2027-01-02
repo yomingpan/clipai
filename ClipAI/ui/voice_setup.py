@@ -7,6 +7,7 @@ import customtkinter as ctk
 
 from ClipAI.core.commands import EnableVoiceInput, RetryVoiceInputSetup
 from ClipAI.core.voice import VoiceCapabilityPhase, VoiceProjection, VoiceSetupId
+from ClipAI.ui.dialog_lifecycle import owned_window_is_open
 
 
 class VoiceSetupDialog:
@@ -68,6 +69,9 @@ class VoiceSetupDialog:
         else:
             self._status.configure(text=projection.message)
             self._enable_button.configure(command=self._enable, state="normal")
+
+    def is_open(self) -> bool:
+        return owned_window_is_open(self._dialog)
 
     def close(self) -> None:
         if self._dialog is not None and self._dialog.winfo_exists():

@@ -24,8 +24,13 @@ that creates user-facing failure policy.
 `begin()` returns `None` and owns tracker handle and interruption lease with the
 active record. `paste_outcome_result()` is the sole Paste outcome mapper.
 Runtime uses one guarded begin-and-submit helper for ordinary output work. Paste
-separately guards begin, admission, and submit; post-admission submit failure
-uses `PasteOperationCoordinator.fail_to_start()` and one completion command.
+shares one runtime path across Popup, direct output, and Inline Dictation.
+Admission precedes output registration. A busy rejection projects its own
+feedback independently of the active output record. After admission, both
+registration and submit failures use `PasteOperationCoordinator.fail_to_start()`
+and one completion command. Failed registration releases acquired tracker and
+interruption resources and retains the immutable Paste intent in the existing
+output record for matching settlement and recovery.
 
 ## Measurements
 

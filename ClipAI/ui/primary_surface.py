@@ -9,7 +9,7 @@ import uuid
 import customtkinter as ctk
 from customtkinter.windows.widgets.scaling.scaling_tracker import ScalingTracker
 
-from ClipAI.core.models import PopupBounds
+from ClipAI.core.models import ExternalWindowRef, PopupBounds
 from ClipAI.core.ports import NativeWindowSurface
 from ClipAI.ui.dialog_lifecycle import DialogLifecycle
 from ClipAI.ui.popup_layout import popup_bounds_from_tk_geometry
@@ -76,30 +76,35 @@ class PrimarySurfaceHost:
         self._mounted: tuple[PrimarySurfaceLease, PrimarySurfaceView] | None = None
         self._restore_target: tuple[PrimarySurfaceLease, PrimarySurfaceView] | None = None
         self._closed = False
+        self._opacity = 100
         self._drag_controller = WindowDragController(self._window)
 
         window = self._window
         bounds = spec.bounds
-        window.withdraw()
-        window.title(spec.title)
-        window.geometry(
-            f"{bounds.width}x{bounds.height}+{bounds.x}+{bounds.y}"
-        )
-        window.minsize(spec.minimum_width, spec.minimum_height)
-        window.configure(fg_color=spec.background_color)
-        if spec.frameless:
-            window.overrideredirect(True)
-        if spec.transparent_background:
-            try:
-                window.attributes("-transparentcolor", spec.background_color)
-            except Exception:
-                pass
-        if spec.topmost:
-            window.attributes("-topmost", True)
-        window.update_idletasks()
-        dpi_resampler(window)
-        if spec.hide_from_task_switcher:
-            window.after_idle(self.hide_from_task_switcher)
+        try:
+            window.withdraw()
+            window.title(spec.title)
+            window.geometry(
+                f"{bounds.width}x{bounds.height}+{bounds.x}+{bounds.y}"
+            )
+            window.minsize(spec.minimum_width, spec.minimum_height)
+            window.configure(fg_color=spec.background_color)
+            if spec.frameless:
+                window.overrideredirect(True)
+            if spec.transparent_background:
+                try:
+                    window.attributes("-transparentcolor", spec.background_color)
+                except Exception:
+                    pass
+            if spec.topmost:
+                window.attributes("-topmost", True)
+            window.update_idletasks()
+            dpi_resampler(window)
+            if spec.hide_from_task_switcher:
+                window.after_idle(self.hide_from_task_switcher)
+        except Exception:
+            self._lifecycle.close()
+            raise
 
     @property
     def window(self) -> tk.Misc:
@@ -156,6 +161,7 @@ class PrimarySurfaceHost:
             return False
         self._restore_target = current
         self._mounted = (replacement_lease, replacement)
+        self.set_opacity(replacement_lease, 100)
         return True
 
     def restore(self, active_lease: PrimarySurfaceLease) -> bool:
@@ -172,6 +178,7 @@ class PrimarySurfaceHost:
             current[1].mount_primary_content()
             return False
         self._mounted = previous
+        self.set_opacity(previous[0], 100)
         self._restore_target = None
         return True
 
@@ -184,6 +191,15 @@ class PrimarySurfaceHost:
         except tk.TclError:
             return False
         return True
+
+    def set_opacity(self, lease: PrimarySurfaceLease, percent: int) -> None:
+        if self.is_closed or not self.is_mounted(lease) or percent == self._opacity:
+            return
+        try:
+            self._window.attributes("-alpha", percent / 100)
+        except tk.TclError:
+            return
+        self._opacity = percent
 
     def current_bounds(self) -> PopupBounds | None:
         try:
@@ -203,7 +219,7 @@ class PrimarySurfaceHost:
         x: int | None = None,
         y: int | None = None,
     ) -> None:
-        bounds = self.current_bounds()
+        bounds = None if x is not None and y is not None else self.current_bounds()
         target_x = x if x is not None else (bounds.x if bounds is not None else 0)
         target_y = y if y is not None else (bounds.y if bounds is not None else 0)
         self._window.geometry(f"{width}x{height}+{target_x}+{target_y}")
@@ -254,6 +270,15 @@ class PrimarySurfaceHost:
         except (AttributeError, TypeError, ValueError, tk.TclError):
             return False
 
+    def handoff_foreground(self, lease: PrimarySurfaceLease, target: ExternalWindowRef) -> bool:
+        native = self._native_window_surface
+        if native is None or not self.is_mounted(lease):
+            return False
+        try:
+            return native.handoff_foreground(self._toolkit_child_id(), target)
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            return False
+
     def hide_from_task_switcher(self) -> bool:
         native = self._native_window_surface
         if native is None:
@@ -267,7 +292,6 @@ class PrimarySurfaceHost:
         return not self.is_closed and lease in self._leases
 
     def _toolkit_child_id(self) -> int:
-        self._window.update_idletasks()
         return int(self._window.winfo_id())
 
     def _activate_native_window(self, window: tk.Misc) -> bool:

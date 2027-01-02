@@ -17,7 +17,6 @@ from ClipAI.core.state import CancellationToken
 
 SnapshotT = TypeVar("SnapshotT")
 ResultT = TypeVar("ResultT")
-_MODIFIER_KEYS = ("ctrl", "alt", "shift")
 logger = logging.getLogger("clipai.clipboard_transaction")
 
 
@@ -43,6 +42,9 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
         text: str,
         work: Callable[[], ResultT],
         cancellation: CancellationToken | None = None,
+        *,
+        guarded_work: Callable[[Callable[[], bool]], ResultT] | None = None,
+        plain_text_only: bool = False,
     ) -> TemporaryTextResult[ResultT]:
         """Run work while transient text is owned, preserving lifecycle truth."""
 
@@ -53,48 +55,73 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                     operation_id,
                 )
                 return TemporaryTextResult(cancelled=True)
-            try:
-                if self._clipboard.sequence_number() <= 0:
-                    raise OSError("Clipboard sequence tracking is unavailable.")
-                original = self._clipboard.snapshot()
-            except Exception as exc:
-                logger.warning(
-                    "Clipboard transaction trace stage=snapshot_failed operation_id=%s error_type=%s",
-                    operation_id,
-                    type(exc).__name__,
-                )
-                return TemporaryTextResult(error=_clipboard_failure(exc))
-            logger.info(
-                "Clipboard transaction trace stage=snapshot_complete operation_id=%s",
-                operation_id,
-            )
-            if self._cancelled(cancellation):
+            atomic_stage = getattr(self._clipboard, "stage_guarded_text", None) if guarded_work is not None else None
+            if atomic_stage is not None:
+                try:
+                    original, owned_sequence = (atomic_stage(text, plain_text_only=True)
+                                                if plain_text_only else atomic_stage(text))
+                    if not owned_sequence:
+                        return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "Clipboard ownership changed at commit."))
+                except Exception as exc:
+                    logger.warning("Clipboard guarded stage failed: %s", type(exc).__name__)
+                    return TemporaryTextResult(error=_clipboard_failure(exc))
+            if atomic_stage is None:
+                if plain_text_only:
+                    return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "Plain text staging is unavailable."))
+                try:
+                    paired_snapshot = getattr(self._clipboard, "snapshot_with_sequence", None)
+                    if guarded_work is not None and paired_snapshot is not None:
+                        # Reading delayed formats can advance the sequence during the
+                        # snapshot itself. Use the sequence of the locked snapshot.
+                        original, original_sequence = paired_snapshot()
+                    else:
+                        original_sequence = self._clipboard.sequence_number()
+                        original = self._clipboard.snapshot()
+                    if original_sequence <= 0:
+                        raise OSError("Clipboard sequence tracking is unavailable.")
+                except Exception as exc:
+                    logger.warning(
+                        "Clipboard transaction trace stage=snapshot_failed operation_id=%s error_type=%s",
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    return TemporaryTextResult(error=_clipboard_failure(exc))
                 logger.info(
-                    "Clipboard transaction trace stage=cancelled operation_id=%s checkpoint=after_snapshot",
+                    "Clipboard transaction trace stage=snapshot_complete operation_id=%s",
                     operation_id,
                 )
-                return TemporaryTextResult(cancelled=True)
+                if self._cancelled(cancellation):
+                    logger.info(
+                        "Clipboard transaction trace stage=cancelled operation_id=%s checkpoint=after_snapshot",
+                        operation_id,
+                    )
+                    return TemporaryTextResult(cancelled=True)
 
-            try:
-                self._clipboard.write_transient_text(text)
-                owned_sequence = self._clipboard.sequence_number()
-                if owned_sequence <= 0:
-                    raise OSError("Clipboard sequence tracking was lost after mutation.")
-            except Exception as exc:
-                logger.warning(
-                    "Clipboard transaction trace stage=transient_write_failed operation_id=%s error_type=%s",
+                try:
+                    if guarded_work is not None:
+                        owned_sequence = self._clipboard.write_transient_if_unchanged(text, original_sequence)
+                        if not owned_sequence:
+                            return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "剪貼簿已變更。"))
+                    else:
+                        self._clipboard.write_transient_text(text)
+                        owned_sequence = self._clipboard.sequence_number()
+                    if owned_sequence <= 0:
+                        raise OSError("Clipboard sequence tracking was lost after mutation.")
+                except Exception as exc:
+                    logger.warning(
+                        "Clipboard transaction trace stage=transient_write_failed operation_id=%s error_type=%s",
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    return TemporaryTextResult(
+                        error=_clipboard_failure(exc),
+                        cleanup="failed",
+                    )
+                logger.info(
+                    "Clipboard transaction trace stage=transient_written operation_id=%s owned_sequence=%s",
                     operation_id,
-                    type(exc).__name__,
+                    owned_sequence,
                 )
-                return TemporaryTextResult(
-                    error=_clipboard_failure(exc),
-                    cleanup="failed",
-                )
-            logger.info(
-                "Clipboard transaction trace stage=transient_written operation_id=%s owned_sequence=%s",
-                operation_id,
-                owned_sequence,
-            )
 
             value: ResultT | None = None
             error: Exception | None = None
@@ -107,7 +134,10 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                         "Clipboard transaction trace stage=work_started operation_id=%s",
                         operation_id,
                     )
-                    value = work()
+                    if guarded_work is not None:
+                        value = guarded_work(lambda: self._clipboard.sequence_number() == owned_sequence)
+                    else:
+                        value = work()
                     logger.info(
                         "Clipboard transaction trace stage=work_returned operation_id=%s result_type=%s",
                         operation_id,
@@ -155,7 +185,6 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
         adapter: SelectionCaptureAdapter,
         *,
         cancellation: CancellationToken | None = None,
-        modifier_release_timeout_sec: float = 1.0,
         timeout_sec: float = 0.35,
         poll_sec: float = 0.02,
         monotonic: Callable[[], float] = time.monotonic,
@@ -167,14 +196,6 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
                 return SelectionCaptureOutcome(status="cancelled", strategy="copy")
             if not source_is_current():
                 return SelectionCaptureOutcome(reason="source_changed", strategy="copy")
-            modifier_deadline = monotonic() + modifier_release_timeout_sec
-            while any(adapter.modifier_is_pressed(key) is True for key in _MODIFIER_KEYS):
-                if self._cancelled(cancellation):
-                    return SelectionCaptureOutcome(status="cancelled")
-                if monotonic() >= modifier_deadline:
-                    return SelectionCaptureOutcome(reason="modifier_timeout", strategy="copy")
-                wait(poll_sec)
-
             try:
                 original = self._clipboard.snapshot()
             except Exception:

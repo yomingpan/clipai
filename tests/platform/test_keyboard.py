@@ -191,3 +191,34 @@ def test_paste_dispatch_trace_records_commit_boundaries_without_target_metadata(
     assert "target_process_id=42" in trace
     assert "Notepad" not in trace
     assert "Untitled" not in trace
+
+def test_paste_keystroke_never_submits_or_navigates(monkeypatch):
+    from contextlib import contextmanager
+
+    from pynput import keyboard
+    from ClipAI.platform.keyboard import _send_paste_shortcut
+
+    events = []
+
+    @contextmanager
+    def pressed(key):
+        events.append(("down", key))
+        yield
+        events.append(("up", key))
+
+    class Controller:
+        def pressed(self, key):
+            return pressed(key)
+
+        def press(self, key):
+            events.append(("down", key))
+
+        def release(self, key):
+            events.append(("up", key))
+
+    monkeypatch.setattr(keyboard, "Controller", Controller)
+    _send_paste_shortcut()
+    assert events == [
+        ("down", keyboard.Key.ctrl), ("down", "v"),
+        ("up", "v"), ("up", keyboard.Key.ctrl),
+    ]

@@ -49,6 +49,47 @@ def test_monitor_reports_initial_and_later_external_foreground_windows() -> None
     assert user32.unhooked == 99
 
 
+def test_external_focus_epoch_survives_duplicate_editor_observations_but_detects_a_return_visit():
+    user32 = User32()
+    targets = []
+    monitor = WindowsForegroundWindowMonitor(
+        targets.append, user32=user32, process_id=7,
+        callback_factory=lambda callback: callback,
+        read_target=lambda handle, _own_pid: None if handle == 99 else (42, "Notepad", f"Window {handle}"),
+    )
+    monitor.start()
+    for window in (99, 10, 20, 10):
+        user32.callback(None, EVENT_SYSTEM_FOREGROUND, window, 0, 0, 0, 0)
+    monitor.stop()
+    assert [target.observation_sequence for target in targets] == [1, 2, 3, 4]
+    assert [target.external_focus_epoch for target in targets] == [1, 1, 3, 4]
+    assert monitor.latest_external_target == targets[-1]
+    assert not monitor.is_same_external_visit(targets[0])
+    assert monitor.is_same_external_visit(targets[-1])
+
+
+def test_confirm_external_source_handles_delayed_win_event_without_rebinding():
+    from ClipAI.core.models import ExternalWindowRef
+
+    user32 = User32()
+    targets = []
+    monitor = WindowsForegroundWindowMonitor(
+        targets.append, user32=user32, process_id=7,
+        callback_factory=lambda callback: callback,
+        read_target=lambda handle, _own_pid: (handle, "Editor", ""),
+    )
+    monitor.start()
+    user32.GetForegroundWindow = lambda: 20
+
+    assert monitor.confirm_external_source(targets[0].external_ref) is None
+    original_editor = ExternalWindowRef("hwnd:14", 20, 0)
+    confirmed = monitor.confirm_external_source(original_editor)
+    assert confirmed is targets[-1]
+    assert confirmed.external_ref.window_token == original_editor.window_token
+    assert monitor.confirm_external_source(original_editor) is confirmed
+    assert len(targets) == 2
+
+
 def test_monitor_ignores_targets_rejected_by_platform_reader() -> None:
     user32 = User32()
     targets = []

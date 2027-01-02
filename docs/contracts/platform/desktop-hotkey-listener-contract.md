@@ -62,6 +62,22 @@ Press type.
   Shortcut Presses with different identities.
 - Escape emits `current` immediately and `all` at the long threshold. It never
   emits Shortcut Press lifecycle facts.
+- An active Inline interaction or unpinned foreground Popup may claim physical
+  Escape. The native filter suppresses only an unmodified key-down and its
+  matching key-up; Ctrl, Alt, Shift, and Windows key chords pass through.
+- The Windows hook derives printable Ctrl+Alt ownership from unique effective
+  shortcut bindings. It requires Ctrl and left Alt down, Shift, Right Alt
+  and Windows up, and a fresh top-row digit, letter or OEM keydown.
+  Only the trigger's down, repeats and matching up are consumed. The Alt
+  menu mask is sent once per claim. An already-held or passed-through
+  trigger stays passive until released, including when modifiers arrive
+  late. Numpad, injected events, unrelated bindings and reserved modifier
+  combinations retain native handling. The semantic queue gets one down
+  and up, and uses the native owner even if modifiers have already changed.
+- Configured direct-output Actions snapshot their original editor on the
+  first owned trigger. An absent snapshot does not authorize a later
+  external editor. Paste capability admission and the single clipboard
+  transaction remain independent from shortcut ownership.
 
 ## Observation lease
 
@@ -76,6 +92,14 @@ terminal lifecycle facts are never suppressed by observation state.
 
 ## Recovery and shutdown
 
+Windows OEM punctuation uses a stable VK-derived token before translated
+character text, just as letters, digits and grave do. Shift/layout changes
+between down and up must release the same owned key. Normalization and the
+physical-state reader share one OEM mapping, so a missed punctuation release
+can be recovered on the next physical press. A genuinely held punctuation key
+still blocks solo Right Alt and exact Left Alt; recovery never fabricates intent.
+The regression matrix runs with the production Right Alt binding enabled.
+
 Before matching a normalized non-injected key-down, the module reconciles
 owned pressed tokens with physical Windows state. Owned tokens are registered
 binding tokens, modifiers, Escape and Panel digits; ordinary unbound global
@@ -84,6 +108,15 @@ are stale; unknown state is preserved only for owned tokens. Each affected
 active Shortcut Press emits one `ShortcutPressEnded(..., "cancelled")`. The
 revealing key may then participate in a fresh match, but stale recovery alone
 does not produce a rejected-attempt event.
+
+For a trigger consumed by the Windows low-level hook, asynchronous physical
+key polling may read released while the hook is still delivering held key-down
+events. The registrar identifies such trigger tokens to the same dispatcher;
+their active hold ends on the ordered hook release, not a contradictory poll.
+Repeated key-downs cannot restart its timer. If the chord's modifiers become
+stale or are gone before a later key-down, recovery clears a suppressed trigger
+whose release was missed and cancels the affected press. This is adapter
+metadata, not a second press-state owner.
 
 `stop()` is idempotent and completely silent. It cancels timers, clears state
 and observers, stops the OS listener, and prevents keyboard or timer callbacks
@@ -139,3 +172,35 @@ identity may clear listener state for a fresh physical hold after a missed OS
 release. Stale timers, injected events, shutdown and recovered pressed-state
 cannot emit a late open or digit.
 The listener never knows Panel category or Action IDs.
+
+## Notepad access keys during direct English translation
+
+The Windows filter snapshots the foreground editor on the first consumed
+2 keydown. The short English invocation retains that source. Only direct mode waits for that editor.
+Runtime schedules the check off the hook and UI threads and drops superseded
+results. The Windows adapter waits 75 ms for delayed Alt navigation. It may post
+one Escape pair to the same window's focused InputSiteWindowClass only after
+observing at least five small visible WinUI popup bridges on its thread.
+This is a heuristic for Notepad KeyTips. It never activates a window or sends a
+global Escape. A different source, changed native selection bounds during the
+wait, cancellation or timeout stops dispatch. Normal selection and paste
+validation still apply after focus returns.
+
+## UI Automation selection replacement
+
+The direct-output preference also permits a single-line selection replacement
+through the shared Windows Ctrl+V transaction when native capture is
+unavailable. The bounded UIA worker must find an explicitly writable Edit
+in the original focused window, reject protected controls, and prove a
+single selected range in a bounded single-line document. At dispatch it
+must find the same control, range, selected text and document fingerprint.
+There is no focus repair in this route. The paste operation stages only
+plain text with its ownership marker, rechecks the external visit and
+clipboard sequence, and sends only Ctrl+V. It cannot report confirmed
+delivery or guarantee the receiving editor's Undo behavior.
+
+This adapter admits selection replacement only. Multiline, unsupported
+or read-only fields and unresolved evidence fall back to preview. OCR
+insertion still requires the verified native caret. Existing native and
+Word policies remain in place. Testing the shortcut with a disposable
+draft is sufficient to exercise this route; no PID or fixture flag is needed.

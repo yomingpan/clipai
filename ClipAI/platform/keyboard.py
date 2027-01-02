@@ -4,7 +4,7 @@ from collections.abc import Callable
 import logging
 import time
 
-from ClipAI.core.errors import PASTE_FAILURE_MESSAGES, PasteFailure
+from ClipAI.core.errors import CancelledError, PASTE_FAILURE_MESSAGES, PasteFailure
 from ClipAI.core.models import ExternalWindowActivationState, PasteDispatchReceipt, PasteTarget
 from ClipAI.core.state import CancellationToken
 from ClipAI.platform.external_window import SystemExternalWindowActivator, diagnostic_foreground_context
@@ -48,7 +48,11 @@ class SystemKeyboardOutput:
         operation_id: str,
         target: PasteTarget,
         cancellation: CancellationToken,
+        *,
+        foreground_guard: Callable[[], None] | None = None,
     ) -> PasteDispatchReceipt:
+        if foreground_guard is not None:
+            return self._send_and_settle(operation_id, target, cancellation, time.monotonic(), foreground_guard)
         started_at = time.monotonic()
         activation = self._external_activation.activate(target, cancellation)
         log = logger.info if activation.activated else logger.warning
@@ -62,8 +66,18 @@ class SystemKeyboardOutput:
         )
         if not activation.activated:
             raise _paste_failure_for_activation(activation.state)
+        return self._send_and_settle(operation_id, target, cancellation, started_at)
+
+    def _send_and_settle(
+        self, operation_id: str, target: PasteTarget, cancellation: CancellationToken,
+        started_at: float, foreground_guard: Callable[[], None] | None = None,
+    ) -> PasteDispatchReceipt:
         detail = ""
         _log_foreground("shortcut_started", operation_id, target, started_at)
+        if foreground_guard is not None:
+            foreground_guard()
+            if cancellation.is_cancelled:
+                raise CancelledError("Paste cancelled")
         try:
             self._paste_shortcut()
         except Exception:

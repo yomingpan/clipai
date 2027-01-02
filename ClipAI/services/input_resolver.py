@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from ClipAI.core.errors import CancelledError, InputError, SelectionUnavailableError
 from ClipAI.core.models import ExternalWindowRef, InputDocument, InputMode, PreparedInput, SelectionCaptureOutcome, SelectionCaptureRequest
 from ClipAI.core.ports import ClipboardReader, SelectionReader
@@ -7,9 +9,29 @@ from ClipAI.core.state import CancellationToken
 
 
 class InputResolver:
-    def __init__(self, clipboard: ClipboardReader, selection: SelectionReader | None = None) -> None:
+    def __init__(
+        self, clipboard: ClipboardReader, selection: SelectionReader | None = None,
+        *, clipboard_sequence: Callable[[], int] | None = None,
+    ) -> None:
         self._clipboard = clipboard
         self._selection = selection
+        self._clipboard_sequence = clipboard_sequence
+
+    def clipboard_image_sequence(self) -> int:
+        try:
+            return self._clipboard_sequence() if self._clipboard_sequence is not None else 0
+        except OSError:
+            return 0
+
+    def resolve_frozen_clipboard_image(self, sequence: int) -> InputDocument:
+        if not sequence or self.clipboard_image_sequence() != sequence:
+            raise InputError("無法確認觸發時的剪貼簿圖片，請重新執行 OCR。")
+        image = self._clipboard.read_image()
+        if self.clipboard_image_sequence() != sequence:
+            raise InputError("剪貼簿已更換，請重新執行 OCR。")
+        if image is None:
+            raise InputError("剪貼簿沒有圖片，請先複製圖片。")
+        return InputDocument("", "screenshot", image=image)
 
     def begin_selection(self, target: ExternalWindowRef | None = None) -> SelectionCaptureRequest:
         if self._selection is None:

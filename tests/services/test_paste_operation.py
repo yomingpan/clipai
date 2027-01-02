@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from dataclasses import dataclass
 import logging
 import threading
@@ -408,3 +410,223 @@ def test_completion_is_emitted_after_transaction_and_membership_release() -> Non
 
     assert len(completions) == 1
     assert clipboard.value == "fallback"
+
+
+def test_word_paste_never_retargets_or_overwrites_later_clipboard():
+    from dataclasses import replace
+    from ClipAI.core.models import SelectionSource, DirectSelection, WorkflowOrigin
+
+    class GuardedClipboard(Clipboard):
+        def write_transient_if_unchanged(self, text, expected_sequence):
+            if case == "during_snapshot":
+                self.write_text("user")
+            if self.sequence != expected_sequence:
+                return 0
+            self.write_transient_text(text)
+            return self.sequence
+
+    source = SelectionSource(TARGET.external_ref, "hwnd:11")
+    proof = DirectSelection(source, "tested", "document", 2, 5, "早安。", "winword")
+    target = replace(TARGET, application_name="WINWORD", direct_selection=proof)
+    for case in ("before_dispatch", "after_dispatch", "during_snapshot", "cancel", "ok"):
+        clipboard = GuardedClipboard()
+        keyboard = Dispatcher()
+        completions, calls = [], []
+
+        def dispatch(expected, cancellation, owns):
+            assert expected == proof
+            if case == "before_dispatch":
+                clipboard.write_text("user")
+            if not owns():
+                raise PasteFailure("clipboard_unavailable", "changed")
+            calls.append(clipboard.value)
+            if case == "after_dispatch":
+                clipboard.write_text("user")
+            return PasteDispatchReceipt("dispatched_unconfirmed")
+
+        paste = PasteOperationCoordinator(
+            clipboard_transactions=ClipboardTransactionCoordinator(clipboard),
+            dispatcher=keyboard, completion_sink=completions.append, word_dispatch=dispatch,
+        )
+        assert paste.admit(PasteRequest("op", "wf", "Good morning.", target, WorkflowOrigin("wf", "step")))
+        if case == "cancel":
+            paste.request_cancel("op")
+        paste.execute("op")
+        paste.execute("op")
+        assert keyboard.calls == 0 and len(completions) == 1
+        dispatched = case in ("after_dispatch", "ok")
+        assert calls == (["Good morning."] if dispatched else [])
+        assert (completions[0].outcome.delivery == "dispatched_unconfirmed") is dispatched
+        assert clipboard.value == ("original" if case in ("ok", "cancel") else "user")
+
+
+def test_english_direct_exact_vocabulary_and_source_boundary():
+    from dataclasses import replace
+    from ClipAI.core.models import InputTarget, SelectionCaptureRequest, SelectionSource, DirectSelection, WorkflowStep
+    from ClipAI.services.english_direct_paste import bind_english_paste
+
+    target = replace(TARGET, application_name="WINWORD")
+    source = SelectionSource(target.external_ref, "hwnd:11")
+    external = InputTarget("external_text", selection_request=SelectionCaptureRequest("capture", source))
+    for phrase, translation in (
+        ("早安。", "Good morning."), ("晚安。", "Good night."),
+        ("謝謝你。", "Thank you."), ("明天見。", "See you tomorrow."),
+    ):
+        proof = DirectSelection(source, "tested", "document", 0, len(phrase), phrase, "winword")
+        intent = bind_english_paste("step", external, target, lambda _: proof)
+        step = WorkflowStep(
+            "step", "translate_to_english", "English", phrase, translation, "plain_text",
+            input_source="selection", provider_text_unchanged=True,
+        )
+        assert not intent.preview_reason(step, target)
+        assert not intent.preview_reason(replace(step, result_text=translation.removesuffix(".")), target)
+        for mismatch in (
+            replace(step, input_source="screenshot"), replace(step, input_source="clipboard"),
+            replace(step, action_id="other"), replace(step, input_text=""),
+            replace(step, result_text=translation + " "), replace(step, result_text=""),
+            replace(step, press_type="long"), replace(step, output_profile="markdown"),
+        ):
+            assert intent.preview_reason(mismatch, target)
+    for text in ("早安", "同意。", "匯款。", "早安。" * 50, "早安。\n晚安。"):
+        proof = DirectSelection(source, "tested", "document", 0, len(text), text, "winword")
+        intent = bind_english_paste("step", external, target, lambda _: proof)
+        assert intent.preview_reason(replace(step, input_text=text), target)
+
+
+def test_ocr_inserts_only_at_original_native_caret():
+    from dataclasses import replace
+    from ClipAI.core.models import DirectSelection, EntryActionRef, InputTarget, SelectionCaptureRequest, SelectionSource, WorkflowStep
+    from ClipAI.services.english_direct_paste import bind_english_paste
+
+    target = replace(TARGET, application_name="editor")
+    source = SelectionSource(target.external_ref, "hwnd:11")
+    external = InputTarget("external_text", selection_request=SelectionCaptureRequest("capture", source))
+    action = EntryActionRef("extract_screenshot_text", "short")
+    caret = DirectSelection(source, "edit", "Document", 3, 3, "", "editor", b"digest", "native_edit")
+    step = WorkflowStep(
+        "step", action.action_id, "OCR", "", "recognized", "plain_text",
+        input_source="screenshot", provider_text_unchanged=True,
+    )
+    intent = bind_english_paste("step", external, target, lambda _: caret, action=action)
+    assert intent.target.direct_selection == caret
+    assert intent.preview_reason(step, target) == ""
+    assert intent.preview_reason(replace(step, input_source="clipboard"), target)
+    assert intent.preview_reason(step, replace(target, external_focus_epoch=9))
+    selection = replace(caret, end=4, text="x")
+    refusal = bind_english_paste("step", external, target, lambda _: selection, action=action)
+    assert refusal.target is None and refusal.preview_reason(step, target)
+
+
+def test_uncertain_direct_write_does_not_settle_as_success():
+    from ClipAI.core.models import OutputOperationIntent, PasteOutcome, WorkflowOrigin
+    from ClipAI.services.output_operation import paste_outcome_result
+
+    intent = OutputOperationIntent("paste-op", "workflow", "paste", "result", WorkflowOrigin("workflow", "step"))
+    outcome = PasteOutcome(
+        "dispatched_unconfirmed", "dispatched_unconfirmed", "not_required", "Check the target.",
+        needs_review=True,
+    )
+    result = paste_outcome_result(intent, outcome)
+    assert result.state == "failed"
+    assert result.error.message == "Check the target."
+
+
+@pytest.mark.parametrize("entry", ["shortcut", "panel"])
+@pytest.mark.parametrize(("action_id", "press", "method", "shape", "accepted"), [
+    ("translate_to_english", "short", "native_edit", "selection", True),
+    ("translate_to_english", "long", "native_edit", "selection", True),
+    ("translate_to_traditional_chinese", "short", "native_edit", "selection", True),
+    ("shorten_content", "short", "native_edit", "selection", True),
+    ("shorten_content", "long", "native_edit", "selection", True),
+    ("personal_style_informal", "short", "native_edit", "selection", True),
+    ("personal_style_oral", "short", "native_edit", "selection", True),
+    ("personal_style_presentation", "short", "native_edit", "selection", True),
+    ("intent_preserving_dictation_editor", "short", "native_edit", "selection", True),
+    ("extract_screenshot_text", "short", "native_edit", "caret", True),
+    ("extract_screenshot_text", "long", "native_edit", "caret", True),
+    ("extract_screenshot_text", "short", "native_edit", "selection", False),
+    ("extract_screenshot_text", "short", "word_range", "caret", False),
+    ("shorten_content", "short", "word_range", "selection", False),
+    ("translate_to_english", "long", "uia_fixture", "selection", False),
+    ("shorten_content", "short", "native_edit", "caret", False),
+    ("shorten_content", "short", None, "selection", False),
+])
+def test_direct_edit_capability_is_shared_by_both_inputs(entry, action_id, press, method, shape, accepted):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from ClipAI.core.models import (
+        DirectPastePreparation, DirectSelection, EntryActionRef, InputTarget,
+        SelectionCaptureRequest, SelectionSource, WorkflowStep,
+    )
+    from ClipAI.services.english_direct_paste import bind_english_paste
+
+    target = replace(TARGET, application_name="IndependentEditor")
+    source = SelectionSource(target.external_ref, "hwnd:11")
+    text = "synthetic" if shape == "selection" else ""
+    proof = None if method is None else DirectSelection(
+        source, "tested", "draft", 3, 3 + len(text), text, "independenteditor", b"proof", method,
+    )
+    prepared = DirectPastePreparation(proof) if entry == "panel" else None
+    capture = Mock(return_value=proof)
+    action = EntryActionRef(action_id, press)
+    intent = bind_english_paste(
+        "step", InputTarget("external_text", selection_request=SelectionCaptureRequest("test", source),
+                           prepared_direct_paste=prepared),
+        target, capture, action=action,
+    )
+    assert (intent.target is not None) is accepted
+    assert capture.call_count == (1 if entry == "shortcut" else 0)
+    step = WorkflowStep(
+        "step", action_id, "Synthetic action", text, "result", "plain_text",
+        press_type=press, input_source="screenshot" if action_id == "extract_screenshot_text" else "selection",
+        provider_text_unchanged=True,
+    )
+    assert bool(intent.preview_reason(step, target)) is not accepted
+    assert intent.preview_reason(step, replace(target, external_focus_epoch=100))
+
+@pytest.mark.parametrize("case", ["ok", "external", "focus"])
+def test_shared_uia_transaction_stages_plain_text_and_restores_conditionally(case):
+    from dataclasses import replace
+    from ClipAI.core.models import DirectSelection, SelectionSource, WorkflowOrigin
+
+    class PlainClipboard(Clipboard):
+        def stage_guarded_text(self, text, *, plain_text_only=False):
+            assert plain_text_only
+            snapshot = self.snapshot()
+            self.write_transient_text(text)
+            return snapshot, self.sequence
+
+    clipboard = PlainClipboard()
+    source = SelectionSource(TARGET.external_ref, "hwnd:11")
+    proof = DirectSelection(source, "uia", "control", 0, 6, "sample", "notepad", b"proof", "uia_selection")
+    target = replace(TARGET, direct_selection=proof)
+    visited = True
+    calls, outcomes = [], []
+    normal_dispatcher = Dispatcher()
+
+    def guarded_dispatch(bound, request, cancellation, owns):
+        nonlocal visited
+        assert clipboard.value == request.text and bound == proof
+        if case == "external":
+            clipboard.write_text("new copy")
+        if case == "focus":
+            visited = False
+        if not owns():
+            raise PasteFailure("target_changed", "Selection or clipboard changed")
+        calls.append(request.text)
+        return PasteDispatchReceipt("dispatched_unconfirmed")
+
+    coordinator = PasteOperationCoordinator(
+        clipboard_transactions=ClipboardTransactionCoordinator(clipboard),
+        dispatcher=normal_dispatcher, completion_sink=outcomes.append,
+        direct_target_is_current=lambda _: visited,
+        uia_selection_dispatch=guarded_dispatch,
+    )
+    request = PasteRequest("op", "workflow", "arbitrary wording", target, WorkflowOrigin("workflow", "step"))
+    assert coordinator.admit(request)
+    coordinator.execute(request.operation_id)
+    assert calls == (["arbitrary wording"] if case == "ok" else [])
+    assert normal_dispatcher.calls == 0
+    assert clipboard.value == ("new copy" if case == "external" else "original")
+    assert outcomes[0].outcome.delivery == ("dispatched_unconfirmed" if case == "ok" else "not_dispatched")

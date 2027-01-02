@@ -3,34 +3,44 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 import logging
+import time
 import uuid
 from typing import Protocol, TypeAlias
 
 from ClipAI.app.task_supervisor import TaskSupervisor
-from ClipAI.core.commands import UseEntryPanelClipboard
-from ClipAI.core.commands import CloseEntryPanel, EntryPanelActionSelected, EntryPanelBack, EntryPanelDigitPressed, EntryPanelInputPreparationCompleted, EntryPanelInputPreparationFailed, EntryPanelOpenMore, EntryPanelSearchChanged, EntryPanelSlotSelected, EntryPanelToggleDensity, OpenUnifiedEntryPanel, RetryEntryPanelInput, SetEntryPanelDensity
+from ClipAI.core.commands import UseEntryPanelClipboard, EntryPanelInputPreparationProgress
+from ClipAI.core.commands import CloseEntryPanel, EntryPanelActionSelected, EntryPanelBack, EntryPanelDigitPressed, EntryPanelInputPreparationCompleted, EntryPanelInputPreparationFailed, EntryPanelSlotSelected, EntryPanelToggleDensity, OpenUnifiedEntryPanel, RetryEntryPanelInput, SetEntryPanelDensity
 from ClipAI.core.errors import CancelledError, InputError
 from ClipAI.core.models import (
     ActionAdmissionOrigin,
     ActionStartAdmission,
     ActiveWorkflowContext,
+    DirectPastePreparation,
+    PasteTarget,
+    DirectSelection,
     EntryActionRef,
     EntryInputPreparationId,
     EntryInputSourcePreview,
     EntryPanelSnapshot,
     EntryPanelSource,
     ExternalWindowRef,
+    ExternalWindowWaitPolicy,
+    ExternalWindowActivationOutcome,
     InputTarget,
+    InputDocument,
     ModifierHoldId,
     PreparedInput,
     PressType,
     ResultRoute,
+    SelectionSource,
 )
 from ClipAI.core.ports import EntryPanelPresenter, ExternalWindowActivator
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.entry_panel import EntryPanelCoordinator
-from ClipAI.services.entry_input_preview import build_entry_input_preview
+from ClipAI.core.models import OCR_INSERTION_ACTIONS
+from ClipAI.services.english_direct_paste import direct_selection_supports_action, direct_target_matches, prepare_direct_paste
+from ClipAI.services.entry_input_preview import build_entry_input_preview, allows_entry_panel_clipboard_fallback, resolve_entry_action_input
 from ClipAI.services.input_resolver import InputResolver
 from ClipAI.services.input_target_resolver import InputTargetResolver
 from ClipAI.services.recent_actions import RecentActionHistory
@@ -48,13 +58,21 @@ class WorkflowActionAdmitter(Protocol):
         action_id: str,
         press_type: PressType,
         *,
-        result_route: ResultRoute = "popup",
+        result_route: ResultRoute | None = None,
+        direct: bool = False,
         input_target: InputTarget | None = None,
         admission_origin: ActionAdmissionOrigin = "shortcut",
-        before_first_projection: Callable[[str], None] | None = None,
+        before_first_projection: Callable[[str], bool | None] | None = None,
     ) -> ActionStartAdmission: ...
 
     def entry_panel_action_block_reason(self, action: EntryActionRef) -> str: ...
+
+    def entry_panel_question_block_reason(self, target: InputTarget) -> str: ...
+
+    def open_contextual_question(
+        self, *, input_target: InputTarget,
+        before_first_projection: Callable[[str], None],
+    ) -> ActionStartAdmission: ...
 
 
 EntryPanelRuntimeCommand: TypeAlias = (
@@ -62,13 +80,12 @@ EntryPanelRuntimeCommand: TypeAlias = (
     | EntryPanelDigitPressed
     | EntryPanelInputPreparationCompleted
     | EntryPanelInputPreparationFailed
+    | EntryPanelInputPreparationProgress
     | RetryEntryPanelInput
     | UseEntryPanelClipboard
     | CloseEntryPanel
     | EntryPanelActionSelected
     | EntryPanelSlotSelected
-    | EntryPanelOpenMore
-    | EntryPanelSearchChanged
     | EntryPanelToggleDensity
     | EntryPanelBack
 )
@@ -91,6 +108,9 @@ class EntryPanelRuntimeModule:
         enqueue: Callable[[object], None],
         presenter: EntryPanelPresenter,
         recent_actions: RecentActionHistory | None = None,
+        consume_numeric_hint: Callable[[], bool] = lambda: False,
+        read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None = None,
+        read_current_paste_target: Callable[[], PasteTarget | None] | None = None,
     ) -> None:
         self._coordinator = coordinator
         self._actions = actions
@@ -103,6 +123,9 @@ class EntryPanelRuntimeModule:
         self._enqueue = enqueue
         self._presenter = presenter
         self._recent_actions = recent_actions
+        self._consume_numeric_hint = consume_numeric_hint
+        self._read_direct_selection = read_direct_selection
+        self._read_current_paste_target = read_current_paste_target
         self._input_targets = InputTargetResolver()
         self._source: EntryPanelSource | None = None
         self._task_id: str | None = None
@@ -115,7 +138,25 @@ class EntryPanelRuntimeModule:
     def active_hold_id(self) -> ModifierHoldId | None:
         return self._hold_id
 
-    def open(self, hold_id: ModifierHoldId | None = None) -> EntryPanelSnapshot:
+    def open_from_dictation(self, hold_id: ModifierHoldId, text: str) -> bool:
+        if self._coordinator.snapshot is not None or not text.strip():
+            return False
+        prepared = PreparedInput(voice_document=InputDocument(text, "voice_transcript"))
+        try:
+            self.open(hold_id, prepared_dictation=prepared)
+        except Exception:
+            logger.warning("Dictation panel presentation failed")
+            snapshot = self._coordinator.snapshot
+            if snapshot is not None:
+                self.close(snapshot.panel_id)
+        return self._coordinator.snapshot is not None
+
+    def open(
+        self,
+        hold_id: ModifierHoldId | None = None,
+        *,
+        prepared_dictation: PreparedInput | None = None,
+    ) -> EntryPanelSnapshot:
         current = self._coordinator.snapshot
         if current is not None:
             self._hold_id = hold_id
@@ -124,7 +165,10 @@ class EntryPanelRuntimeModule:
         self._hold_id = hold_id
         workflow_id = self._workflows.foreground_workflow_id
         workflow_context: ActiveWorkflowContext | None = None
-        if workflow_id is not None:
+        if prepared_dictation is not None:
+            self._source = None
+            self._workflow_selection = False
+        elif workflow_id is not None:
             self._source = EntryPanelSource("workflow", workflow_id=workflow_id)
             workflow_context = self._workflow_context_reader(workflow_id)
             self._workflow_selection = bool(
@@ -144,13 +188,22 @@ class EntryPanelRuntimeModule:
         preparation_id = EntryInputPreparationId(uuid.uuid4().hex)
         self._preparation_id = preparation_id
         self._prepared_input = None
+        self._coordinator.set_question_availability("")
         snapshot = self._coordinator.open(
             panel_id,
             recent=self._recent_actions.refs if self._recent_actions is not None else (),
             disabled=self._disabled_actions(preparing=True),
             preparing=True,
             source_preview=EntryInputSourcePreview("preparing"),
+            numeric_hint=self._consume_numeric_hint(),
         )
+        if prepared_dictation is not None:
+            presented = self._complete_preparation(EntryPanelInputPreparationCompleted(
+                panel_id, preparation_id, prepared_dictation,
+            ))
+            if presented is False:
+                self.close(panel_id)
+            return self._coordinator.snapshot or snapshot
         self._presenter.present_entry_panel(snapshot)
         source = self._source
         if source is None or source.kind == "unavailable":
@@ -186,10 +239,23 @@ class EntryPanelRuntimeModule:
                 self._presenter.present_entry_panel(decision.snapshot)
                 if decision.action is not None:
                     self.select_action(decision.action)
+                elif decision.command == "open_contextual_question":
+                    self.select_question()
         elif isinstance(command, EntryPanelInputPreparationCompleted):
             self._complete_preparation(command)
         elif isinstance(command, EntryPanelInputPreparationFailed):
             self._fail_preparation(command)
+        elif isinstance(command, EntryPanelInputPreparationProgress):
+            current = self._coordinator.snapshot
+            if (
+                current is not None
+                and current.panel_id == command.panel_id
+                and command.preparation_id == self._preparation_id
+                and current.status == "preparing"
+            ):
+                self._presenter.present_entry_panel(
+                    self._coordinator.show_input_progress(command.phase)
+                )
         elif self._matches_panel(command.panel_id):
             if isinstance(command, CloseEntryPanel):
                 self.close(command.panel_id)
@@ -200,12 +266,8 @@ class EntryPanelRuntimeModule:
                 self._presenter.present_entry_panel(decision.snapshot)
                 if decision.action is not None:
                     self.select_action(decision.action)
-            elif isinstance(command, EntryPanelOpenMore):
-                self._presenter.present_entry_panel(self._coordinator.open_more())
-            elif isinstance(command, EntryPanelSearchChanged):
-                self._presenter.present_entry_panel(
-                    self._coordinator.set_search(command.text)
-                )
+                elif decision.command == "open_contextual_question":
+                    self.select_question()
             elif isinstance(command, EntryPanelToggleDensity):
                 snapshot = self._coordinator.toggle_density()
                 self._presenter.present_entry_panel(snapshot)
@@ -237,6 +299,57 @@ class EntryPanelRuntimeModule:
         self._hold_id = None
         self._presenter.present_entry_panel(None)
 
+    def _question_target(self) -> InputTarget:
+        prepared = self._prepared_input
+        document = prepared.resolve("selection_or_clipboard").document if prepared is not None else None
+        return InputTarget(
+            "workflow_result" if document is not None and document.source == "workflow_result" else "external_text",
+            document,
+        )
+
+    def _refresh_question_availability(self) -> None:
+        current = self._coordinator.snapshot
+        reason = ""
+        if current is not None and current.status != "preparing":
+            target = self._question_target()
+            if target.document is None:
+                prepared = self._prepared_input
+                reason = self._input_unavailable_message(
+                    prepared.resolve("selection_or_clipboard").unavailable_reason if prepared is not None else None,
+                )
+            else:
+                reason = self._workflows.entry_panel_question_block_reason(target)
+        self._coordinator.set_question_availability(reason)
+
+    def select_question(self) -> None:
+        current = self._coordinator.snapshot
+        if current is None or current.status == "preparing":
+            return
+        self._refresh_question_availability()
+        current = self._coordinator.snapshot
+        assert current is not None
+        option = next((
+            item for item in current.options
+            if item.command == "open_contextual_question"
+        ), None)
+        if option is None or not option.enabled:
+            self._presenter.present_entry_panel(self._coordinator.snapshot)
+            return
+        admission = self._workflows.open_contextual_question(
+            input_target=self._question_target(),
+            before_first_projection=lambda workflow_id: self._presenter.transition_entry_panel_to_popup(
+                current.panel_id, workflow_id,
+            ),
+        )
+        if admission.accepted:
+            self._coordinator.close()
+            self._source = None
+            self._prepared_input = None
+            self._preparation_id = None
+            self._hold_id = None
+        else:
+            self._presenter.present_entry_panel(self._coordinator.show_error(admission.message))
+
     def select_action(self, action: EntryActionRef) -> None:
         current = self._coordinator.snapshot
         if current is None:
@@ -254,7 +367,7 @@ class EntryPanelRuntimeModule:
                 self._coordinator.show_error(str(error))
             )
             return
-        resolution = self._prepared_input.resolve(resolved.input_mode)
+        resolution = resolve_entry_action_input(self._prepared_input, resolved)
         if resolution.document is None:
             self._presenter.present_entry_panel(
                 self._coordinator.show_error(
@@ -268,17 +381,44 @@ class EntryPanelRuntimeModule:
             if document.source == "workflow_result"
             else "external_text"
         )
+        target = InputTarget(target_kind, document)
+        direct = self._coordinator.direct_paste_for(action)
+        if direct:
+            target = replace(
+                target,
+                selection_request=self._source.selection_request if self._source is not None else None,
+                prepared_direct_paste=(
+                    self._prepared_input.direct_paste
+                    if document.source in {"selection", "screenshot"} and self._prepared_input.direct_paste is not None
+                    else DirectPastePreparation()
+                ),
+            )
 
-        def register_handoff(workflow_id: str) -> None:
+        def register_handoff(workflow_id: str) -> bool | None:
+            proof = target.prepared_direct_paste.selection if target.prepared_direct_paste is not None else None
+            eligible = (
+                proof is not None
+                and document.source == ("screenshot" if action in OCR_INSERTION_ACTIONS else "selection")
+                and direct_selection_supports_action(action, proof)
+            )
+            if eligible and proof is not None:
+                read_target = self._read_current_paste_target
+                if read_target is not None and not direct_target_matches(proof.source.window, read_target()):
+                    self._presenter.transition_entry_panel_to_popup(current.panel_id, workflow_id)
+                    return False
+                if self._presenter.handoff_entry_panel_focus(current.panel_id, proof.source.window):
+                    return True
             self._presenter.transition_entry_panel_to_popup(
                 current.panel_id,
                 workflow_id,
             )
+            return False if eligible else None
 
         admission = self._workflows.start_action(
             action.action_id,
             action.press_type,
-            input_target=InputTarget(target_kind, document),
+            input_target=target,
+            direct=direct,
             admission_origin="entry_panel",
             before_first_projection=register_handoff,
         )
@@ -310,7 +450,7 @@ class EntryPanelRuntimeModule:
     def _complete_preparation(
         self,
         command: EntryPanelInputPreparationCompleted,
-    ) -> None:
+    ) -> bool | None:
         current = self._coordinator.snapshot
         if (
             current is None
@@ -320,17 +460,20 @@ class EntryPanelRuntimeModule:
             return
         self._task_id = None
         self._prepared_input = command.prepared_input
-        self._coordinator.complete_input_preparation(
-            build_entry_input_preview(
-                command.prepared_input,
-                workflow_selection=self._workflow_selection,
-            )
-        )
+        prepared = command.prepared_input
+        automatic_clipboard = allows_entry_panel_clipboard_fallback(prepared) and not prepared.clipboard_override
+        if automatic_clipboard:
+            prepared = prepared.use_clipboard()
+        preview = build_entry_input_preview(prepared, workflow_selection=self._workflow_selection)
+        if automatic_clipboard:
+            preview = replace(preview, clipboard_override_available=True)
+        self._coordinator.complete_input_preparation(preview)
         snapshot = self._coordinator.set_disabled(
             self._disabled_actions(prepared=command.prepared_input)
         )
         assert snapshot is not None
-        self._presenter.present_entry_panel(snapshot)
+        self._refresh_question_availability()
+        return self._presenter.present_entry_panel(self._coordinator.snapshot)
 
     def _fail_preparation(self, command: EntryPanelInputPreparationFailed) -> None:
         current = self._coordinator.snapshot
@@ -350,7 +493,8 @@ class EntryPanelRuntimeModule:
             self._disabled_actions(failure=command.message)
         )
         assert snapshot is not None
-        self._presenter.present_entry_panel(snapshot)
+        self._refresh_question_availability()
+        self._presenter.present_entry_panel(self._coordinator.snapshot)
 
     def _retry_preparation(self) -> None:
         current = self._coordinator.snapshot
@@ -371,7 +515,8 @@ class EntryPanelRuntimeModule:
             self._disabled_actions(preparing=True)
         )
         assert snapshot is not None
-        self._presenter.present_entry_panel(snapshot)
+        self._refresh_question_availability()
+        self._presenter.present_entry_panel(self._coordinator.snapshot)
         self._schedule_external_preparation(
             current.panel_id,
             preparation_id,
@@ -406,7 +551,8 @@ class EntryPanelRuntimeModule:
             )
         )
         if snapshot is not None:
-            self._presenter.present_entry_panel(snapshot)
+            self._refresh_question_availability()
+            self._presenter.present_entry_panel(self._coordinator.snapshot)
 
     def _schedule_external_preparation(
         self,
@@ -429,60 +575,99 @@ class EntryPanelRuntimeModule:
         )
 
         def work() -> None:
+            notice_sent = False
+
+            def on_waiting() -> None:
+                nonlocal notice_sent
+                if not notice_sent and not cancellation.is_cancelled:
+                    notice_sent = True
+                    self._enqueue(EntryPanelInputPreparationProgress(panel_id, preparation_id, "waiting_for_window"))
+
             try:
+                read_target = self._read_current_paste_target
+                if read_target is not None and not direct_target_matches(target, read_target()):
+                    self._enqueue(EntryPanelInputPreparationFailed(
+                        panel_id, preparation_id, "原視窗已切換，請重新開啟動作面板。",
+                    ))
+                    return
+                wait_policy = ExternalWindowWaitPolicy()
+                activation_started_at = time.monotonic()
                 activation = self._external_window_activator.activate(
                     target,
                     cancellation,
+                    wait_policy=wait_policy,
+                    on_waiting=on_waiting,
                 )
+                activation_elapsed = time.monotonic() - activation_started_at
                 log = logger.info if activation.activated else logger.warning
                 log(
                     "Entry input trace stage=activation panel_id=%s "
                     "preparation_id=%s target_window=%s target_process_id=%s "
-                    "state=%s",
+                    "state=%s elapsed_ms=%s",
                     panel_id,
                     preparation_id,
                     target.window_token,
                     target.process_id,
                     activation.state,
+                    round(activation_elapsed * 1000),
                 )
                 if not activation.activated:
                     self._enqueue(EntryPanelInputPreparationFailed(
                         panel_id,
                         preparation_id,
-                        activation.message or "The original window could not be activated.",
+                        self._window_failure_message(activation),
                     ))
                     return
                 request = source.selection_request
+                if notice_sent:
+                    self._enqueue(EntryPanelInputPreparationProgress(panel_id, preparation_id, "reading"))
+                    notice_sent = False
                 if request is not None:
                     request = replace(request, operation_id=f"selection:{preparation_id}")
+                capture_started_at = time.monotonic()
                 prepared = self._input_resolver.prepare_input(cancellation, target=target, request=request)
                 logger.info(
                     "Entry input trace stage=capture panel_id=%s preparation_id=%s "
                     "target_window=%s selection_available=%s "
-                    "clipboard_text_available=%s clipboard_image_available=%s",
+                    "clipboard_text_available=%s clipboard_image_available=%s elapsed_ms=%s",
                     panel_id,
                     preparation_id,
                     target.window_token,
                     prepared.selection_document is not None,
                     prepared.clipboard_text_document is not None,
                     prepared.clipboard_image is not None,
+                    round((time.monotonic() - capture_started_at) * 1000),
                 )
+                confirmation_started_at = time.monotonic()
                 confirmation = self._external_window_activator.confirm(
                     target,
                     cancellation,
+                    wait_policy=ExternalWindowWaitPolicy(
+                        timeout_sec=max(0.0, wait_policy.timeout_sec - activation_elapsed),
+                        notice_after_sec=max(0.0, wait_policy.notice_after_sec - activation_elapsed),
+                    ),
+                    on_waiting=on_waiting,
                 )
                 log = logger.info if confirmation.activated else logger.warning
                 log(
                     "Entry input trace stage=confirmation panel_id=%s "
                     "preparation_id=%s target_window=%s target_process_id=%s "
-                    "state=%s",
+                    "state=%s elapsed_ms=%s",
                     panel_id,
                     preparation_id,
                     target.window_token,
                     target.process_id,
                     confirmation.state,
+                    round((time.monotonic() - confirmation_started_at) * 1000),
                 )
                 if confirmation.activated:
+                    reader = self._read_direct_selection
+                    if (
+                        reader is not None and request is not None and request.source is not None
+                        and (prepared.selection_document is not None or prepared.clipboard_image is not None)
+                        and not cancellation.is_cancelled
+                    ):
+                        prepared = replace(prepared, direct_paste=prepare_direct_paste(request.source, reader))
                     self._enqueue(EntryPanelInputPreparationCompleted(
                         panel_id,
                         preparation_id,
@@ -492,7 +677,7 @@ class EntryPanelRuntimeModule:
                 self._enqueue(EntryPanelInputPreparationFailed(
                     panel_id,
                     preparation_id,
-                    confirmation.message or "The original window changed during input capture.",
+                    self._window_failure_message(confirmation),
                 ))
             except CancelledError:
                 logger.info(
@@ -556,6 +741,14 @@ class EntryPanelRuntimeModule:
                 "Input preparation could not start.",
             ))
 
+    @staticmethod
+    def _window_failure_message(outcome: ExternalWindowActivationOutcome) -> str:
+        if outcome.state in {"target_focus_timeout", "target_refused_focus"}:
+            return "等待原視窗就緒逾時，請重試。"
+        if outcome.state in {"target_gone", "target_changed"}:
+            return "原視窗已無法使用，請回到來源視窗重新開啟面板。"
+        return outcome.message or "無法確認原視窗，請重試。"
+
     def _cancel_preparation(self) -> None:
         if self._task_id is not None:
             self._supervisor.cancel(self._task_id)
@@ -592,7 +785,7 @@ class EntryPanelRuntimeModule:
                         action.action_id,
                         action.press_type,
                     )
-                    resolution = prepared.resolve(resolved.input_mode)
+                    resolution = resolve_entry_action_input(prepared, resolved)
                     if resolution.document is None:
                         reason = self._input_unavailable_message(
                             resolution.unavailable_reason

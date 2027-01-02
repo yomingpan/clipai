@@ -1,18 +1,27 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
-import os
 from pathlib import Path
+import os
 import uuid
 
 from ClipAI.app.config_schema import ConfigBundle
+from ClipAI.app.application_paths import resolve_runtime_file
 from ClipAI.app.language_pack_bootstrap import ActionLanguageBootstrapResult
-from ClipAI.core.errors import ConfigError
+from ClipAI.core.errors import ConfigError, PasteFailure
+from ClipAI.core.application_paths import ApplicationPaths
 from ClipAI.app.provider_configuration import AppProviderConfigurationBackend, build_provider_snapshot
 from ClipAI.app.provider_execution import ProviderExecutionModule
 from ClipAI.app.readiness import assess_provider_readiness
 from ClipAI.app.runtime import AppRuntime
+from ClipAI.app.runtime_activity import RuntimeActivityTracker
+from ClipAI.core.models import DirectSelection, SelectionSource
+from ClipAI.platform.native_edit_paste import NativeEditPaste
+from ClipAI.platform.uia_selection_paste import UiaSelectionPaste
+from ClipAI.platform.window_focus import process_executable_name
+from ClipAI.platform.word_paste import VERIFIED_WORD_BUILDS, WordRangePaste
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
 from ClipAI.app.runtime_entry_panel import EntryPanelRuntimeModule
 from ClipAI.app.recent_action_persistence import RecentActionPersistence
@@ -22,11 +31,18 @@ from ClipAI.app.runtime_action_feedback import ActionFeedbackRuntimeModule
 from ClipAI.app.runtime_user_preferences import UserPreferencesRuntimeModule
 from ClipAI.app.runtime_action_language import ActionLanguageRuntimeModule
 from ClipAI.app.runtime_voice_input import VoiceInputRuntimeModule
+from ClipAI.app.inline_dictation import InlineDictationCoordinator
+from ClipAI.app.managed_update_composition import ManagedUpdateRuntimeConfiguration, build_managed_update_runtime
 from ClipAI.app.owned_processes import AppOwnedProcessRegistry
 from ClipAI.app.runtime_workflows import WorkflowRuntimeModule
 from ClipAI.app.speech_execution import SupervisedSpeechResultSink
-from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
-from ClipAI.core.models import ModelSelectionState, ProviderSelectionState, ReadinessIssue
+from ClipAI.core.commands import ShortcutDirectOrigin
+from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS, OCR_INSERTION_ACTIONS
+from ClipAI.platform.selection_uia import capture_windows_source
+from ClipAI.core.commands import DisableVoiceInput, ExportDiagnostics, ExternalForegroundChanged, OpenAbout, OpenPersonalStyles, OpenProviderSettings, OpenShortcutGuide, OpenVoicePermissionSettings, OpenVoiceSetup, ResetFirstUseHints, SelectActionLanguagePack, SetAutomaticSpeechPaused, SetFirstUseHintsEnabled, SetSpeechSpeed, SetVoiceLanguage, ShortcutInputEvent, ShutdownApplication, VoiceDisablePreferenceSaved, VoiceEngineEventReceived, VoiceLanguagePreferenceSaved, VoicePreferenceSaved
+from ClipAI.core.commands import InlineDictationRefineSettled
+from ClipAI.core.commands import SetInlineInputMode, SetPopupOpacity
+from ClipAI.core.models import ModelSelectionState, ProviderSelectionState
 from ClipAI.app.task_supervisor import TaskSupervisor
 from ClipAI.core.ports import LLMProvider, ShortcutInput
 from ClipAI.platform.clipboard import SystemClipboard
@@ -34,6 +50,7 @@ from ClipAI.platform.action_feedback import JsonlActionFeedbackStore
 from ClipAI.platform.user_preferences import JsonUserPreferencesStore
 from ClipAI.platform.personal_styles import JsonPersonalStyleStore, Utf8PersonalStyleFileReader
 from ClipAI.platform.hotkey import register_hotkeys_with_long_press
+from ClipAI.platform.editor_focus import settle_editor_focus
 from ClipAI.platform.selection import SystemSelectionCaptureAdapter
 from ClipAI.platform.filesystem import JsonlArchiveStore
 from ClipAI.platform.dotenv_preferences import DotenvModelPreferenceStore
@@ -44,8 +61,9 @@ from ClipAI.platform.external_window import SystemExternalWindowActivator
 from ClipAI.platform.recent_actions import JsonRecentActionStore
 from ClipAI.platform.native_window import WindowsNativeWindowSurface
 from ClipAI.platform.pointer_input import WindowsPointerPressReader
+from ClipAI.platform.keyboard_state import windows_key_is_pressed
 from ClipAI.platform.window_focus import WindowsForegroundWindowMonitor
-from ClipAI.platform.browser_speech import BrowserSpeechWebView2Engine
+from ClipAI.platform.browser_speech import WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, WEBVIEW2_SPEECH_CETO_FALLBACK_ARGUMENT, BrowserSpeechWebView2Engine, find_webview2_runtime_for_major
 from ClipAI.platform.voice_permissions import open_microphone_privacy_settings
 from ClipAI.providers.fake import FakeProvider
 from ClipAI.providers.gateway import OpenAICompatibleGatewayProvider
@@ -78,6 +96,7 @@ from ClipAI.services.user_control import UserControlCoordinator
 from ClipAI.services.voice_input import VoiceInputController
 from ClipAI.services.prompt_builder import PromptBuilder
 from ClipAI.services.result_processor import ResultProcessor
+from ClipAI.ui.popup_layout import PopupLayoutPolicy
 from ClipAI.ui.result_dialog import ResultDialogPresenter
 from ClipAI.ui.tray import TrayController
 from ClipAI.app.runtime_personal_styles import PersonalStyleRuntimeModule
@@ -87,12 +106,11 @@ from ClipAI.support.diagnostics import IncidentReporter
 from ClipAI.core.voice import VoiceDisableId, VoiceLanguage, VoiceLanguageChangeId, VoiceSetupId
 
 
-def _needs_provider_setup(bundle_issues: Sequence[ReadinessIssue]) -> bool:
-    return any(issue.feature == "llm" for issue in bundle_issues)
-
-
 def build_runtime(
     configuration: ConfigBundle | ActionLanguageBootstrapResult,
+    *,
+    paths: ApplicationPaths,
+    managed_update: ManagedUpdateRuntimeConfiguration | None = None,
 ) -> AppRuntime:
     bootstrap = (
         configuration
@@ -100,9 +118,10 @@ def build_runtime(
         else None
     )
     bundle = bootstrap.bundle if bootstrap is not None else configuration
-    configure_logging(bundle.logging)
+    log_path = resolve_runtime_file(bundle.logging.file_path, paths.logs_root, "logs")
+    configure_logging(replace(bundle.logging, file_path=str(log_path)))
     application_version = _application_version()
-    settings_store = DotenvModelPreferenceStore()
+    settings_store = DotenvModelPreferenceStore(paths.secrets_file)
     provider_transport = HttpxAsyncTransport()
     provider_execution = ProviderExecutionModule(provider_transport)
     snapshot = build_provider_snapshot(bundle, os.environ, provider_transport)
@@ -122,12 +141,12 @@ def build_runtime(
     clipboard = SystemClipboard()
     speech_available = bundle.tts.enabled and bool(bundle.tts.voice)
     user_preferences = UserPreferencesCoordinator(
-        JsonUserPreferencesStore(),
+        JsonUserPreferencesStore(paths.state_file("user_preferences.json")),
         base_speech_rate=bundle.tts.rate,
         speech_available=speech_available,
     )
     personal_styles = PersonalStyleCoordinator(
-        JsonPersonalStyleStore(),
+        JsonPersonalStyleStore(paths.state_file("personal_styles.json")),
         Utf8PersonalStyleFileReader(),
     )
     runtime_holder: list[AppRuntime] = []
@@ -157,20 +176,35 @@ def build_runtime(
         on_set_first_use_hints=lambda enabled: runtime_holder[0].enqueue(SetFirstUseHintsEnabled(enabled, uuid.uuid4().hex)),
         on_reset_first_use_hints=lambda: runtime_holder[0].enqueue(ResetFirstUseHints(uuid.uuid4().hex)),
         speech_speed=user_preferences.speech_speed_state,
+        on_set_automatic_pause=(
+            (lambda paused: enqueue(SetAutomaticSpeechPaused(paused))) if speech_available else None
+        ),
         on_set_speech_speed=lambda speed: runtime_holder[0].enqueue(SetSpeechSpeed(speed, uuid.uuid4().hex)),
         voice=voice_controller.projection,
         on_enable_voice=lambda: runtime_holder[0].enqueue(OpenVoiceSetup()),
         on_disable_voice=lambda: runtime_holder[0].enqueue(DisableVoiceInput(VoiceDisableId(uuid.uuid4().hex))),
         on_set_voice_language=lambda language: runtime_holder[0].enqueue(SetVoiceLanguage(language)),
+        inline_input_mode=user_preferences.inline_input_mode_state,
+        popup_opacity=user_preferences.popup_opacity_state,
+        on_set_popup_opacity=lambda percent: runtime_holder[0].enqueue(SetPopupOpacity(percent, uuid.uuid4().hex)),
+        on_set_inline_input_mode=lambda mode: runtime_holder[0].enqueue(SetInlineInputMode(mode, uuid.uuid4().hex)),
         on_manage_voice_permission=lambda: runtime_holder[0].enqueue(OpenVoicePermissionSettings()),
         on_open_about=lambda: runtime_holder[0].enqueue(OpenAbout()),
         application_version=application_version,
     )
     operation_tracker = OperationLifecycleCoordinator(tray, ready=not readiness_issues)
     native_window_surface = WindowsNativeWindowSurface()
+    native_window_surface.set_process_taskbar_identity("ClipAI.Desktop")
+    activity = RuntimeActivityTracker()
     view = ResultDialogPresenter(
+        runtime_activity=activity,
+        result_popup_standby=bundle.app.result_popup_standby,
+        popup_opacity=user_preferences.popup_opacity_state,
+        speech_speed=user_preferences.speech_speed_state,
         display_metrics=WindowsDisplayMetricsReader(),
+        layout_policy=PopupLayoutPolicy(),
         pointer_press_reader=WindowsPointerPressReader(),
+        key_state_reader=windows_key_is_pressed,
         native_window_surface=native_window_surface,
         focus_transition_diagnostics=bundle.logging.diagnostics.enabled("focus_transitions"),
         voice_projection=voice_controller.projection,
@@ -191,6 +225,7 @@ def build_runtime(
             "readiness_codes": [issue.code for issue in readiness_issues],
             "tts_enabled": bundle.tts.enabled,
             "voice_input_backend": bundle.voice_input.backend,
+            "voice_input_webview2_runtime_major": bundle.voice_input.webview2_runtime_major,
             "logging_enabled": bundle.logging.enabled,
             "action_language_pack": bundle.action_language.identity.pack_id,
             "action_language_pack_version": bundle.action_language.identity.pack_version,
@@ -199,7 +234,8 @@ def build_runtime(
                 list(bootstrap.diagnostic_codes) if bootstrap is not None else []
             ),
         },
-        log_path=bundle.logging.file_path,
+        log_path=log_path,
+        output_dir=paths.diagnostics_root,
         sensitive_values=((credential.value,) if credential and credential.value else ()),
     )
     speech = (
@@ -208,10 +244,11 @@ def build_runtime(
         else None
     )
     clipboard_transactions = ClipboardTransactionCoordinator(clipboard)
+    selection_probe = WindowsSelectionProbe(standby=bundle.app.selection_uia_standby)
     selection_reader = SelectionCaptureCoordinator(
         clipboard_transactions,
         SystemSelectionCaptureAdapter(),
-        WindowsSelectionProbe(),
+        selection_probe,
     )
     voice_selector = SpeechVoiceSelector(
         bundle.tts.english_voice,
@@ -225,22 +262,65 @@ def build_runtime(
             voice_selector=voice_selector,
             operation_tracker=operation_tracker,
             speech_rate=user_preferences.current_speech_rate,
+            learning_rate=user_preferences.current_learning_rate,
         )
         if speech is not None
         else None
     )
     output_actions = OutputActions(
         clipboard=clipboard_transactions,
-        archive=JsonlArchiveStore(),
+        archive=JsonlArchiveStore(paths.state_file("archive.jsonl")),
     )
+    word = WordRangePaste(VERIFIED_WORD_BUILDS)
+    native_edit = NativeEditPaste()
+    keyboard_output = SystemKeyboardOutput()
+    uia_edit = UiaSelectionPaste(selection_probe, keyboard_output)
+    fixture_pid = os.environ.get("CLIPAI_TEST_UNDO_EDITOR_PID", "")
+    from ClipAI.platform import uia_fixture_paste
+    fixture = None
+    uia_fixture_paste.trial_diagnostics_enabled = bool(fixture_pid)
+    if fixture_pid.isdecimal() and int(fixture_pid) > 0:
+        fixture = uia_fixture_paste.UiaFixturePaste(int(fixture_pid), keyboard_output)
+        uia_fixture_paste.trial_trace("startup_configured")
+    elif fixture_pid:
+        uia_fixture_paste.trial_trace("startup_invalid_pid")
+
+    def read_direct_selection(source: SelectionSource) -> DirectSelection | None:
+        app = process_executable_name(source.window.process_id).casefold()
+        if app == "winword" and VERIFIED_WORD_BUILDS:
+            return word.capture(source)
+        try:
+            return native_edit.capture(source)
+        except PasteFailure:
+            if fixture is None:
+                if native_edit.is_native_control(source):
+                    raise
+                return uia_edit.capture(source)
+            if source.window.process_id != fixture.pid:
+                uia_fixture_paste.trial_trace("configured_pid_does_not_match_source")
+                raise
+            try:
+                proof = fixture.capture(source)
+            except Exception:
+                uia_fixture_paste.trial_trace("capture_uia_error")
+                raise
+            if proof is None:
+                raise
+            return proof
+
     paste_operations = PasteOperationCoordinator(
+        direct_target_is_current=lambda target: foreground_monitor.is_same_external_visit(target),
+        native_edit_dispatch=native_edit.dispatch,
+        word_dispatch=word.dispatch if VERIFIED_WORD_BUILDS else None,
         clipboard_transactions=clipboard_transactions,
-        dispatcher=SystemKeyboardOutput(),
+        dispatcher=keyboard_output,
+        uia_fixture_dispatch=fixture.dispatch if fixture is not None else None,
+        uia_selection_dispatch=uia_edit.dispatch,
         completion_sink=enqueue,
     )
     paste_targets = PasteTargetCoordinator(view)
     supervisor = TaskSupervisor(bundle.runtime.maintenance_workers)
-    input_resolver = InputResolver(clipboard, selection_reader)
+    input_resolver = InputResolver(clipboard, selection_reader, clipboard_sequence=clipboard.sequence_number)
     execute_action = ActionExecutor(
         input_resolver=input_resolver,
         prompt_builder=PromptBuilder(bundle.app.system_prompt, bundle.output_profiles),
@@ -254,12 +334,30 @@ def build_runtime(
             else None
         ),
         guidance_preferences=user_preferences,
+        result_speech_sink=enqueue,
         blocking_runner=lambda task_id, work: supervisor.run(
             task_id,
             work,
             task_class="interactive",
         ),
     )
+
+    def capture_direct_origin(shortcut_id: str, editor: SelectionSource | None) -> ShortcutDirectOrigin | None:
+        try:
+            action_id = bundle.shortcuts.definition(shortcut_id).action_id
+        except ValueError:
+            return ShortcutDirectOrigin(None)
+        if not any(ref.action_id == action_id for ref in DIRECT_OUTPUT_ACTIONS):
+            return None
+        source = editor if editor is not None else capture_windows_source()
+        if source is not None:
+            observed = foreground_monitor.confirm_external_source(source.window)
+            source = SelectionSource(observed.external_ref, source.focus_token) if observed is not None else None
+        sequence = (
+            input_resolver.clipboard_image_sequence()
+            if any(ref.action_id == action_id for ref in OCR_INSERTION_ACTIONS) else None
+        )
+        return ShortcutDirectOrigin(source, sequence)
 
     def register(
         shortcut_map: dict[str, dict[str, str]],
@@ -271,12 +369,19 @@ def build_runtime(
             modifier_mode=bundle.app.modifier_mode,
             diagnostics_enabled=bundle.logging.diagnostics.enabled,
             entry_panel_enabled=bundle.app.entry_panel_enabled,
+            inline_escape_owner=lambda: voice_controller.active_inline_interaction_id() is not None,
+            popup_escape_owner=lambda: workflow_module.unpinned_foreground_popup_id() is not None,
+            capture_direct_origin=capture_direct_origin,
+            capture_origin_shortcuts=frozenset(
+                shortcut_id for shortcut_id in shortcut_map
+                if any(ref.action_id == bundle.shortcuts.definition(shortcut_id).action_id
+                       for ref in DIRECT_OUTPUT_ACTIONS)
+            ),
         )
 
     user_control = UserControlCoordinator()
     incident_reporter = IncidentReporter()
-    local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    recent_store = JsonRecentActionStore(local_app_data / "ClipAI" / "recent_actions.json")
+    recent_store = JsonRecentActionStore(paths.recent_actions_file)
     valid_recent = []
     for ref in recent_store.load():
         if bundle.entry_panel.recent_candidate_for_action(ref) is not None:
@@ -288,6 +393,7 @@ def build_runtime(
         incident_reporter,
     )
     workflow_module = WorkflowRuntimeModule(
+        read_direct_selection=read_direct_selection,
         actions=bundle.actions,
         shortcuts=bundle.shortcuts,
         execute_action=execute_action,
@@ -319,9 +425,12 @@ def build_runtime(
         operation_tracker=operation_tracker,
         diagnostics_exporter=diagnostics_exporter,
         notifier=tray,
+        present_automatic_pause=tray.set_automatic_pause,
         speech_coordinator=speech_coordinator,
         paste_targets=paste_targets,
         user_control=user_control,
+        inline_copy_completion_sink=enqueue,
+        inline_paste_completion_sink=enqueue,
     )
     provider_configuration_module = ProviderConfigurationRuntimeModule(
         coordinator=provider_configuration,
@@ -337,7 +446,9 @@ def build_runtime(
         supervisor=supervisor,
         workflow_controller=workflow_module.controller_for,
         enqueue=enqueue,
-        action_feedback=ActionFeedbackService(JsonlActionFeedbackStore()),
+        action_feedback=ActionFeedbackService(
+            JsonlActionFeedbackStore(paths.state_file("action_feedback.jsonl"))
+        ),
     )
     user_preferences_module = UserPreferencesRuntimeModule(
         supervisor=supervisor,
@@ -345,6 +456,10 @@ def build_runtime(
         user_preferences=user_preferences,
         guidance_preferences_presenter=tray,
         speech_speed_presenter=tray,
+        popup_speed_presenter=view,
+        inline_input_mode_presenter=tray,
+        present_shortcut_output_settings=view.set_shortcut_output_settings,
+        popup_opacity_presenters=(tray, view),
         operation_tracker=operation_tracker,
         notifier=tray,
     )
@@ -367,9 +482,27 @@ def build_runtime(
         operation_tracker=operation_tracker,
     )
     owned_processes = AppOwnedProcessRegistry()
+    webview2_application_roots = tuple(
+        Path(base) / "Microsoft" / "EdgeWebView" / "Application"
+        for name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
+        if (base := os.environ.get(name))
+    )
+    browser_arguments = os.environ.get(WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, "")
+    if WEBVIEW2_SPEECH_CETO_FALLBACK_ARGUMENT not in browser_arguments:
+        os.environ[WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS] = " ".join(
+            part
+            for part in (browser_arguments.strip(), WEBVIEW2_SPEECH_CETO_FALLBACK_ARGUMENT)
+            if part
+        )
     voice_engine = BrowserSpeechWebView2Engine(
         lambda event: enqueue(VoiceEngineEventReceived(event)),
-        profile_root=local_app_data,
+        profile_root=paths.voice_profile_root,
+        webview2_runtime_major=bundle.voice_input.webview2_runtime_major,
+        runtime_resolver=lambda major: find_webview2_runtime_for_major(
+            major,
+            application_roots=webview2_application_roots,
+        ),
+        process_environment=dict(os.environ),
         on_process_started=owned_processes.register,
         on_process_stopped=owned_processes.unregister,
     )
@@ -387,17 +520,22 @@ def build_runtime(
             coordinator=EntryPanelCoordinator(
                 bundle.entry_panel,
                 density=user_preferences.entry_panel_density,
+                direct_paste_preference=user_preferences_module.direct_paste_for,
             ),
             actions=bundle.actions,
             workflows=workflow_module,
             workflow_context_reader=view.workflow_context,
             external_source_reader=capture_entry_panel_source,
-            external_window_activator=SystemExternalWindowActivator(),
+            # Entry input preparation observes the original foreground; it cannot bring it back.
+            external_window_activator=SystemExternalWindowActivator(activate_target=lambda _target: False),
             input_resolver=input_resolver,
             supervisor=supervisor,
             enqueue=enqueue,
             presenter=view,
             recent_actions=recent_actions,
+            consume_numeric_hint=user_preferences_module.consume_entry_numeric_hint,
+            read_direct_selection=read_direct_selection,
+            read_current_paste_target=lambda: foreground_monitor.latest_external_target,
         )
         if bundle.app.entry_panel_enabled
         else None
@@ -407,11 +545,25 @@ def build_runtime(
         tray.set_voice_projection(projection)
         view.set_voice_projection(projection)
 
+    try:
+        inline_refine_action = bundle.actions.resolve("intent_preserving_dictation_editor", "short")
+    except (KeyError, ValueError):
+        inline_refine_action = None
+    inline_dictation = InlineDictationCoordinator(
+        provider_execution=provider_execution,
+        executor=execute_action,
+        refine_action=inline_refine_action,
+        binding=lambda: provider_configuration.active_binding,
+        paste=result_output_module.paste_inline,
+        on_refine_settled=lambda interaction_id, operation_id, text, error, failure_reason: enqueue(InlineDictationRefineSettled(interaction_id, text, error, operation_id, failure_reason)),
+    )
+
     voice_input_module = VoiceInputRuntimeModule(
         controller=voice_controller,
         engine=voice_engine,
         workflows=workflow_module,
         paste_target_reader=lambda: result_output_module.current_paste_target,
+        inline_input_mode_reader=lambda: user_preferences.inline_input_mode,
         capture_external_target=foreground_monitor.capture_foreground_target,
         persist_enabled=lambda setup_id: user_preferences_module.begin_voice_enabled(
             True,
@@ -433,6 +585,19 @@ def build_runtime(
         projection_sink=project_voice,
         notifier=tray,
         setup_presenter=view,
+        inline_presenter=view,
+        paste_inline=lambda text, target, refine, interaction_id, operation_id: inline_dictation.submit(text, target, refine=refine, interaction_id=interaction_id, operation_id=operation_id),
+        cancel_inline_paste=lambda operation_id: result_output_module.cancel_operation(operation_id),
+        cancel_inline_refinement=inline_dictation.cancel,
+        copy_inline=result_output_module.copy_inline,
+        open_dictation_panel=(
+            entry_panel_module.open_from_dictation if entry_panel_module is not None
+            else lambda _hold_id, _text: False
+        ),
+        freeze_popup_dictation=view.freeze_popup_dictation_target,
+        insert_popup_dictation=lambda target, text: (
+            workflow_module.accepts_inline_insertion(target) and view.insert_popup_dictation(target, text)
+        ),
         focused_surface_reader=lambda: user_control.focused_surface,
         open_permission_settings=open_microphone_privacy_settings,
     )
@@ -445,7 +610,17 @@ def build_runtime(
         coordinator=ShortcutGuideCoordinator(),
         presenter=view,
     )
+    managed_update_module = build_managed_update_runtime(
+        managed_update,
+        supervisor=supervisor,
+        enqueue=enqueue,
+        presenter=view,
+        request_shutdown=lambda: enqueue(ShutdownApplication()),
+    )
     runtime = AppRuntime(
+        settle_editor_focus=settle_editor_focus,
+        editor_is_current=selection_probe.source_is_current,
+        activity=activity,
         shortcuts=bundle.shortcuts,
         view=view,
         supervisor=supervisor,
@@ -465,10 +640,10 @@ def build_runtime(
         personal_styles=personal_styles_module,
         entry_panel=entry_panel_module,
         action_language=action_language_module,
+        managed_update=managed_update_module,
+        background_components=(selection_probe,),
     )
     runtime_holder.append(runtime)
-    if _needs_provider_setup(readiness_issues):
-        runtime.enqueue(OpenProviderSettings(snapshot.active_provider))
     return runtime
 
 

@@ -10,9 +10,119 @@ from ClipAI.app.runtime_provider_configuration import ProviderConfigurationRunti
 from ClipAI.app.runtime_action_feedback import ActionFeedbackRuntimeModule
 from ClipAI.app.runtime_user_preferences import UserPreferencesRuntimeModule
 from ClipAI.app.runtime_workflows import VoiceCaptureIntent, WorkflowRuntimeModule
-from ClipAI.core.commands import ActivateWorkflow, ArchiveResult, CancelSession, CloseSession, CopyResult, ExportDiagnostics, ExternalForegroundChanged, FollowUp, InterruptionRequested, InterruptAll, InterruptCurrent, OpenContextualQuestion, OpenProviderSettings, PasteOperationCompleted, PasteResult, RefreshProviderModels, ReloadConfiguration, ResetFirstUseHints, SelectActionLanguagePack, SelectProvider, SelectProviderModel, SetFirstUseHintsEnabled, SetSpeechSpeed, ShortcutPressInvoked, SpeakSelectionOrClipboard, StartAction, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, ValidateAndSaveProviderSettings, WorkflowAttentionCompleted
+from ClipAI.core.commands import ActivateWorkflow, ArchiveResult, CancelSession, CloseSession, CopyResult, ExportDiagnostics, ExternalForegroundChanged, FollowUp, InterruptionRequested, InterruptAll, InterruptCurrent, OpenContextualQuestion, OpenProviderSettings, PasteOperationCompleted, PasteResult, RefineVoiceDraftInPlace, RefreshProviderModels, RegenerateResult, ReloadConfiguration, ResetFirstUseHints, SelectActionLanguagePack, SelectProvider, SelectProviderModel, SetFirstUseHintsEnabled, SetSpeechSpeed, ShortcutPressInvoked, SpeakSelectionOrClipboard, StartAction, SubmitActionFeedback, SubmitContextualQuestion, TogglePin, ToggleSpeech, ValidateAndSaveProviderSettings, WorkflowAttentionCompleted
 from ClipAI.core.errors import InputError, PersonalStyleUnavailableError
-from ClipAI.core.models import ActiveWorkflowContext, ActionDefinition, ActionFeedbackContract, ActionInvocation, ControlSurfaceRef, EntryActionRef, EnvironmentSetting, FeedbackReason, GuidancePreferences, InputDocument, InputTarget, ModelSelectionState, OutputOperationIntent, PasteOutcome, PasteRequest, PasteTarget, PersonalStyleProfile, ProviderCapabilities, ProviderOption, ProviderSelectionState, ProviderSettingsInput, ProviderSettingsState, ReadinessIssue, ShortcutDefinition, ShortcutObservationSnapshot, ShortcutPressId, UserPreferences, WorkflowStep
+from ClipAI.core.models import ActiveWorkflowContext, ActionDefinition, ActionFeedbackContract, ActionInvocation, ControlSurfaceRef, EntryActionRef, EnvironmentSetting, FeedbackReason, GuidancePreferences, InlineOrigin, InputDocument, InputTarget, ModelSelectionState, OutputOperationIntent, PasteOutcome, PasteRequest, PasteTarget, PersonalStyleProfile, ProviderCapabilities, ProviderOption, ProviderSelectionState, ProviderSettingsInput, ProviderSettingsState, ReadinessIssue, ShortcutDefinition, ShortcutObservationSnapshot, ShortcutPressId, UserPreferences, WorkflowStep
+from ClipAI.core.commands import CancelInlineDictation, ToggleInlineDictation, ConfirmInlineDictation, InlineDictationRefineSettled, VoiceFinalizeWatchdogExpired
+from ClipAI.core.commands import SetAutomaticSpeechPaused, SpeakAcceptedResult
+from ClipAI.services.speech_coordinator import SpeechJob as TextSpeechJob
+from ClipAI.app.runtime import _VOICE_COMMANDS
+
+
+def test_new_voice_commands_are_in_runtime_routing_whitelist() -> None:
+    assert {ToggleInlineDictation, ConfirmInlineDictation, CancelInlineDictation, InlineDictationRefineSettled, VoiceFinalizeWatchdogExpired} <= set(_VOICE_COMMANDS)
+
+
+def test_inline_physical_press_routes_preview_events_and_release_intent_separately():
+    from types import SimpleNamespace
+    from ClipAI.core.commands import ShortcutPressStarted, ShortcutPressThresholdReached, ShortcutPressEnded
+    from ClipAI.services.shortcut_catalog import ShortcutCatalog
+    runtime, *_ = make_runtime(include_inline=True)
+    events, intents = [], []
+    runtime._voice_input_module = SimpleNamespace(handle_inline_shortcut_event=events.append, handle=intents.append)
+    started = ShortcutPressStarted(1, "inline")
+    threshold = ShortcutPressThresholdReached(1, "inline")
+    ended = ShortcutPressEnded(1, "inline", "released")
+    for event in (started, threshold): runtime.enqueue(event)
+    runtime.drain_commands()
+    assert events == [started, threshold]
+    assert intents == []
+    runtime.enqueue(ShortcutPressInvoked(1, "inline", "long"))
+    runtime.enqueue(ended)
+    runtime.drain_commands()
+    assert intents == [ToggleInlineDictation("long")]
+    assert events == [started, threshold, ended]
+
+
+def test_inline_view_cancel_routes_to_voice_module_with_its_interaction_id() -> None:
+    class VoiceModule:
+        def __init__(self) -> None:
+            self.commands = []
+
+        def handle(self, command) -> None:
+            self.commands.append(command)
+
+    runtime, _view, _supervisor, _outputs, _listener = make_runtime()
+    voice = VoiceModule()
+    runtime._voice_input_module = voice
+    command = CancelInlineDictation("inline-old")
+
+    runtime.enqueue(command)
+    runtime.drain_commands()
+
+    assert voice.commands == [command]
+
+
+def test_inline_paste_uses_output_operation_without_creating_workflow() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    target = PasteTarget("hwnd:1", 1, "Editor", "private", 1)
+
+    runtime._result_output_module.paste_inline("spoken words", target, "inline-1", "paste-1")
+    assert view.snapshots == []
+    assert view.output_results == []
+    assert isinstance(runtime._result_output_module._paste_operations.active.origin, InlineOrigin)
+    assert len(supervisor.work) == 1
+    next(iter(supervisor.work.values()))()
+    runtime.drain_commands()
+
+    assert outputs.pasted == ["spoken words"]
+    assert outputs.paste_targets == [target]
+    assert view.output_results == []
+
+
+def test_inline_paste_admission_exception_reports_terminal_acknowledgement() -> None:
+    runtime, _view, _supervisor, _outputs, _listener = make_runtime()
+    module = runtime._result_output_module
+    completions = []
+    module._inline_paste_completion_sink = completions.append
+
+    def fail_admission(_request):
+        raise RuntimeError("admission unavailable")
+
+    module._paste_operations.admit = fail_admission
+    module.paste_inline("spoken words", PasteTarget("hwnd:1", 1, "Editor", "private", 1), "inline-1", "paste-1")
+
+    assert len(completions) == 1
+    assert completions[0].origin == InlineOrigin("inline-1")
+    assert completions[0].operation_id == "paste-1"
+    assert completions[0].outcome.state == "failed"
+
+
+def test_explicit_inline_discard_before_dispatch_does_not_copy_dictation_to_clipboard() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    target = PasteTarget("hwnd:1", 1, "Editor", "private", 1)
+    original_clipboard = outputs.clipboard_bits
+    runtime._result_output_module.paste_inline("spoken words", target, "inline-1", "paste-1")
+
+    assert runtime._result_output_module.cancel_operation("paste-1") == ("paste-1",)
+    runtime.drain_commands()
+
+    assert outputs.pasted == []
+    assert outputs.copied == []
+    assert outputs.clipboard_bits == original_clipboard
+    assert view.output_results == []
+
+
+def test_explicit_inline_copy_uses_output_owner_and_does_not_project_workflow_result() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime._result_output_module.copy_inline("complete original text", "inline-1", "copy-1")
+
+    assert outputs.copied == []
+    supervisor.work["copy-1"]()
+    runtime.drain_commands()
+
+    assert outputs.copied == ["complete original text"]
+    assert view.output_results == []
 from ClipAI.core.state import SessionSnapshot, SessionStatus
 from ClipAI.core.voice import VoiceCaptureSurfaceContext, VoiceFollowUpTarget, VoiceOrigin
 from ClipAI.services.action_catalog import ActionCatalog
@@ -55,6 +165,9 @@ class FakeView:
 
     def workflow_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
         return self.context if self.context is not None and self.context.workflow_id == workflow_id else None
+
+    def focused_result_context(self, workflow_id: str) -> ActiveWorkflowContext | None:
+        return None
 
     def present_output_operation(self, result) -> None:
         self.output_results.append(result)
@@ -141,6 +254,7 @@ class FakeExecute:
         self.bindings = []
         self.follow_ups = []
         self.actions = []
+        self.refinements = []
 
     def execute(self, action, controller) -> None:
         pass
@@ -156,6 +270,9 @@ class FakeExecute:
 
     async def execute_follow_up_invocation(self, *args, **kwargs) -> None:
         self.follow_ups.append((args, kwargs))
+
+    async def execute_refine_voice_draft_invocation(self, *args, **kwargs) -> None:
+        self.refinements.append((args, kwargs))
 
 
 class ContextResolver:
@@ -203,12 +320,16 @@ class FakePasteOperations:
         self.cancel_requested = False
         self.running = False
 
+    def has_active(self) -> bool:
+        return self.active is not None
+
     def admit(self, request: PasteRequest) -> bool:
         if self.active is not None:
             self.completion_sink(PasteOperationCompleted(
                 request.operation_id,
                 request.workflow_id,
-                PasteOutcome("failed", "not_dispatched", "not_required", "Paste still in progress."),
+                PasteOutcome("failed", "not_dispatched", "not_required", "Paste still in progress.", "another_paste_active"),
+                request.origin,
             ))
             return False
         self.active = request
@@ -281,7 +402,7 @@ class FakePasteOperations:
     def _complete(self, request: PasteRequest, outcome: PasteOutcome) -> None:
         if self.active is not request:
             return
-        self.completion_sink(PasteOperationCompleted(request.operation_id, request.workflow_id, outcome))
+        self.completion_sink(PasteOperationCompleted(request.operation_id, request.workflow_id, outcome, request.origin))
         self.active = None
         self.running = False
 
@@ -431,6 +552,9 @@ class Operation:
 
 
 class OperationTracker:
+    def set_ready(self, ready: bool) -> None:
+        self.events.append(("ready", ready))
+
     def __init__(self) -> None:
         self.events: list[tuple[str, ...]] = []
         self.stopped = False
@@ -538,6 +662,9 @@ class GlobalSpeech:
 
 
 class PopupSpeech:
+    automatic_speech_generation = 0
+    automatic_operation_id = None
+
     def __init__(self, outputs: FakeOutputs) -> None:
         self.outputs = outputs
         self.current = None
@@ -549,15 +676,20 @@ class PopupSpeech:
     def operation_for(self, workflow_id):
         return self.current[0] if self.current and self.current[1] == workflow_id else None
 
-    def create_text_job(self, *, operation_id, workflow_id, text):
+    def create_text_job(self, *, operation_id, workflow_id, text, output_profile=None, target="default", rate_override=None, step_id=None):
         self.current = (operation_id, workflow_id)
-        owner = self
-        class Job:
-            def run(self):
-                owner.outputs.spoken.append(text)
-                if owner.current == (operation_id, workflow_id):
-                    owner.current = None
-        return Job()
+
+        def run():
+            self.outputs.spoken.append(text)
+            if self.current == (operation_id, workflow_id):
+                self.current = None
+
+        return TextSpeechJob(operation_id, workflow_id, text, run)
+
+    def try_create_text_job(self, *, operation_id, workflow_id, automatic_speech_generation, text, output_profile=None, rate_override=None, step_id=None):
+        if self.current is not None:
+            return None
+        return self.create_text_job(operation_id=operation_id, workflow_id=workflow_id, text=text)
 
     def create_job(self, *, clipboard_only):
         del clipboard_only
@@ -579,7 +711,7 @@ class PopupSpeech:
             self.cancel_operation(self.current[0])
 
 
-def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics_exporter=None, notifier=None, speech_coordinator=None, model_preferences=None, reload_provider_settings=None, validate_provider_credential=None, build_provider_candidate=None, discover_provider_models=None, action_feedback=None, guidance_preferences=None, guidance_preferences_presenter=None, speech_speed_presenter=None, submit_error=None, include_voice_input: bool = False, personal_styles=None, entry_panel=None, recent_actions=None, recent_action_sink=None, action_language=None):
+def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics_exporter=None, notifier=None, speech_coordinator=None, model_preferences=None, reload_provider_settings=None, validate_provider_credential=None, build_provider_candidate=None, discover_provider_models=None, action_feedback=None, guidance_preferences=None, guidance_preferences_presenter=None, speech_speed_presenter=None, submit_error=None, include_voice_input: bool = False, include_inline: bool = False, personal_styles=None, entry_panel=None, recent_actions=None, recent_action_sink=None, action_language=None, config_bundle=None):
     action = ActionDefinition(
         "a",
         "Action",
@@ -599,6 +731,13 @@ def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics
             "Do not change meaning",
             (FeedbackReason("meaning_lost", "Meaning lost"),),
         ),
+    )
+    refine = ActionDefinition(
+        "intent_preserving_dictation_editor",
+        "Refine dictation",
+        "Preserve intent.",
+        "{input}",
+        {},
     )
     view = FakeView()
     supervisor = FakeSupervisor(submit_error)
@@ -629,12 +768,16 @@ def make_runtime(*, with_tray: bool = False, operation_tracker=None, diagnostics
         ShortcutDefinition("contextual_question", "ctrl+alt+r", "open_contextual_question"),
         ShortcutDefinition("a", "ctrl+alt+8", "start_action", "a"),
         ShortcutDefinition("speech", "ctrl+alt+q", "speak_selection_or_clipboard"),
+        ShortcutDefinition("describe", "ctrl+alt+z", "start_action", "describe"),
         ShortcutDefinition("shorten", "ctrl+alt+x", "start_action", "shorten"),
     ]
     if include_voice_input:
         shortcut_definitions.append(ShortcutDefinition("voice_input", "ctrl+alt+w", "push_to_talk"))
-    shortcuts = ShortcutCatalog(shortcut_definitions)
-    actions = ActionCatalog([action, shorten])
+    if include_inline:
+        shortcut_definitions.append(ShortcutDefinition("inline", "right_alt", "inline_dictation"))
+    describe = replace(action, id="describe", output_mode="popup_and_speech", personal_style_mode=None)
+    shortcuts = config_bundle.shortcuts if config_bundle is not None else ShortcutCatalog(shortcut_definitions)
+    actions = config_bundle.actions if config_bundle is not None else ActionCatalog([action, shorten, refine, describe])
     execute_action = FakeExecute()
     provider_configuration = ProviderConfigurationCoordinator(snapshot, backend)
     incident_reporter = IncidentReporter()
@@ -869,6 +1012,28 @@ def test_contextual_shortcut_on_focused_result_opens_existing_composer_only() ->
     assert controller.snapshot.active_invocation_id is None
 
 
+def test_regenerate_cancels_the_active_provider_invocation_and_starts_a_new_identity() -> None:
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    original_id = controller.snapshot.active_invocation_id
+    assert original_id is not None
+
+    runtime.enqueue(RegenerateResult(workflow_id))
+    runtime.drain_commands()
+
+    regenerated_id = controller.snapshot.active_invocation_id
+    assert regenerated_id is not None
+    assert regenerated_id != original_id
+    assert original_id in supervisor.cancelled
+    assert regenerated_id in supervisor.work
+
+    supervisor.work[regenerated_id]()
+    assert view.execute_action.invocations[-1].invocation_id == regenerated_id
+
+
 def test_missing_personal_style_stops_before_workflow_and_provider_execution() -> None:
     notifier = Notifier()
     runtime, view, supervisor, _outputs, _listener = make_runtime(
@@ -944,6 +1109,26 @@ def test_push_to_talk_invoked_event_never_reaches_the_action_shortcut_resolver()
     runtime.drain_commands()
 
     assert view.snapshots == []
+
+
+def test_runtime_activity_counts_accepted_work_and_push_to_talk_presses():
+    from ClipAI.core.commands import ShortcutPressEnded, ShortcutPressStarted
+
+    runtime, *_ = make_runtime(include_voice_input=True)
+    press = ShortcutPressId(1)
+    runtime.enqueue(ShortcutPressStarted(press, "voice_input"))
+    assert runtime.activity.current().queue_depth == 1
+    runtime.drain_commands()
+    active = runtime.activity.current()
+    assert active.shortcut_press_active and active.queue_depth == 0
+    assert runtime.activity.current() == active
+    runtime.enqueue(ShortcutPressEnded(press, "voice_input", "released"))
+    runtime.drain_commands()
+    assert not runtime.activity.current().shortcut_press_active
+    runtime.stop()
+    stopped = runtime.activity.current()
+    runtime.enqueue(ShortcutPressStarted(press, "voice_input"))
+    assert runtime.activity.current() == stopped
 
 
 class FakeActionFeedback:
@@ -1500,8 +1685,17 @@ def test_global_speech_command_is_supervised_without_creating_session() -> None:
     assert speech.calls == ["run"]
 
 
-@pytest.mark.parametrize("reason", ["unsupported", "timeout", "source_changed", "cancelled"])
-def test_global_speech_unknown_selection_reports_failure_without_breaking_pump(reason) -> None:
+@pytest.mark.parametrize('reason,advice', [
+    ('uia_unsupported', '請先反白一段文字，或改用剪貼簿。'),
+    ('uia_timeout', '建議重新開啟 ClipAI。'),
+    ('uia_text_failed', '建議重新開啟 ClipAI。'),
+    ('uia_provider_failed', '建議重新開啟 ClipAI。'),
+    ('uia_focus_restore_failed', '建議重新開啟 ClipAI。'),
+    ('source_changed', '請點回原本的視窗後再試一次。'),
+    ('modifier_timeout', '請先放開 Ctrl／Alt 等按鍵，再試一次。'),
+    ('cancelled', ''),
+])
+def test_global_speech_unknown_selection_reports_failure_without_breaking_pump(reason, advice) -> None:
     from ClipAI.core.models import SelectionCaptureOutcome, SelectionCaptureRequest
     from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
 
@@ -1543,7 +1737,8 @@ def test_global_speech_unknown_selection_reports_failure_without_breaking_pump(r
         assert notifier.messages == []
     else:
         assert "無法確認反白內容" in view.output_results[-1].error.message
-        assert "無法確認反白內容" in notifier.messages[-1][1]
+        assert notifier.messages[-1][1].startswith('讀不到反白的文字：')
+        assert advice in notifier.messages[-1][1]
     assert speech.current_identity is None
     assert view.snapshots == []
 
@@ -1639,6 +1834,37 @@ def test_short_escape_uses_latest_operation_without_stopping_older_workflow() ->
 
     assert speech.current_identity is None
     assert workflow(view, workflow_id).snapshot.active_invocation_id == invocation_id
+
+
+def test_unfocused_unpinned_popup_escape_cancels_then_closes() -> None:
+    runtime, view, _supervisor, _outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    assert runtime._workflow_module.unpinned_foreground_popup_id() == workflow_id
+
+    runtime.enqueue(InterruptCurrent())
+    runtime.drain_commands()
+    assert runtime._workflow_module.controller_for(workflow_id) is not None
+
+    runtime.enqueue(InterruptCurrent())
+    runtime.drain_commands()
+    assert runtime._workflow_module.controller_for(workflow_id) is None
+
+
+def test_unfocused_pinned_popup_escape_never_closes() -> None:
+    runtime, view, _supervisor, _outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    runtime.enqueue(TogglePin(workflow_id))
+    runtime.drain_commands()
+    assert runtime._workflow_module.unpinned_foreground_popup_id() is None
+
+    runtime.enqueue(InterruptCurrent())
+    runtime.enqueue(InterruptCurrent())
+    runtime.drain_commands()
+    assert runtime._workflow_module.controller_for(workflow_id) is not None
 
 
 def test_short_escape_closes_focused_popup_without_stopping_unowned_speech() -> None:
@@ -2004,6 +2230,40 @@ def test_contextual_action_reuses_active_workflow_and_prefers_popup_selection() 
     assert invocation.parent_step_id == "step-1"
 
 
+@pytest.mark.parametrize("selected", [None, "selected text", "full popup result"])
+def test_english_shortcut_translates_focused_popup_without_external_editor(selected) -> None:
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.commands import ShortcutDirectOrigin
+
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=True)))
+    runtime, view, supervisor, outputs, _ = make_runtime(
+        config_bundle=load_config_bundle(), guidance_preferences=prefs,
+    )
+    runtime.enqueue(StartAction("translate_to_english", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    step = WorkflowStep("step-result", "translate_to_english", "English", "input", "full popup result", "plain_text")
+    controller._snapshot = controller.snapshot.evolve(
+        status=SessionStatus.COMPLETED, content=step.result_text, steps=(step,),
+        displayed_step_index=0, active_invocation_id=None,
+    )
+    view.context = ActiveWorkflowContext(workflow_id, step.step_id, step.result_text, selected)
+    view.focused_result_context = view.workflow_context
+
+    runtime.enqueue(ShortcutPressInvoked("press-popup", "translate_to_english", "short", direct_origin=ShortcutDirectOrigin(None)))
+    runtime.drain_commands()
+
+    invocation_id = controller.snapshot.active_invocation_id
+    assert invocation_id is not None
+    supervisor.work[invocation_id]()
+    invocation = view.execute_action.invocations[-1]
+    assert invocation.input_target.document.text == (selected or step.result_text)
+    assert invocation.parent_step_id == step.step_id
+    assert invocation.result_route == "popup"
+    assert not invocation.english_direct_paste
+
+
 def test_start_action_admission_uses_explicit_prepared_input_target() -> None:
     runtime, view, supervisor, _outputs, _listener = make_runtime()
     prepared_target = InputTarget(
@@ -2198,6 +2458,7 @@ def test_new_visible_action_replaces_a_released_unpinned_popup() -> None:
     )
     view.context = ActiveWorkflowContext(hidden_id, step.step_id, step.result_text, "selected hidden text")
 
+    runtime._result_output_module._operations.begin(OutputOperationIntent("paste-op", hidden_id, "paste", step.result_text))
     runtime.enqueue(PasteOperationCompleted(
         "paste-op",
         hidden_id,
@@ -2459,7 +2720,7 @@ def test_copy_prefers_selected_command_text() -> None:
     runtime.enqueue(CopyResult(session_id, " selected ", "copy-op"))
     runtime.drain_commands()
     _supervisor.work["copy-op"]()
-    assert outputs.copied == ["selected"]
+    assert outputs.copied == [" selected "]
 
 
 def test_stop_releases_listener_supervisor_and_view() -> None:
@@ -2481,6 +2742,90 @@ def test_runtime_starts_and_stops_foreground_monitor() -> None:
     assert monitor.stopped is True
 
 
+def test_runtime_starts_background_components_before_input_and_stops_them() -> None:
+    runtime, _view, _supervisor, _outputs, listener = make_runtime()
+    events = []
+
+    class Component:
+        def start(self): events.append("component:start")
+        def stop(self): events.append("component:stop")
+
+    runtime._background_components = (Component(),)
+    runtime._hotkey_registrar = lambda *_args: events.append("input:start") or listener
+
+    runtime.start()
+    runtime.stop()
+
+    assert events[:2] == ["component:start", "input:start"]
+    assert "component:stop" in events
+
+
+def test_runtime_shutdown_continues_after_one_teardown_fails() -> None:
+    runtime, view, supervisor, _outputs, listener = make_runtime()
+    events = []
+
+    class BrokenComponent:
+        def start(self): pass
+        def stop(self):
+            events.append("component:failed")
+            raise RuntimeError("stop failed")
+
+    runtime._background_components = (BrokenComponent(),)
+    runtime.start()
+    runtime.stop()
+
+    assert events == ["component:failed"]
+    assert listener.stopped and supervisor.closed and view.stopped
+
+
+def test_run_forever_cleans_up_when_start_fails() -> None:
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+
+    class BrokenComponent:
+        def start(self): raise RuntimeError("start failed")
+        def stop(self): pass
+
+    runtime._background_components = (BrokenComponent(),)
+
+    with pytest.raises(RuntimeError, match="start failed"):
+        runtime.run_forever()
+
+    assert supervisor.closed and view.stopped
+
+
+def test_run_forever_reports_started_after_components_and_before_view_loop() -> None:
+    runtime, view, _supervisor, _outputs, listener = make_runtime()
+    events: list[str] = []
+
+    class Component:
+        def start(self): events.append("component:start")
+        def stop(self): pass
+
+    runtime._background_components = (Component(),)
+    runtime._hotkey_registrar = lambda *_args: events.append("input:start") or listener
+    view.run = lambda _pump: events.append("view:run")
+
+    runtime.run_forever(on_started=lambda: events.append("runtime:started"))
+
+    assert events == ["component:start", "input:start", "runtime:started", "view:run"]
+
+
+def test_run_forever_does_not_report_started_when_component_start_fails() -> None:
+    runtime, _view, _supervisor, _outputs, _listener = make_runtime()
+    started: list[bool] = []
+
+    class BrokenComponent:
+        def start(self): raise RuntimeError("start failed")
+        def stop(self): pass
+
+    runtime._background_components = (BrokenComponent(),)
+
+    with pytest.raises(RuntimeError, match="start failed"):
+        runtime.run_forever(on_started=lambda: started.append(True))
+
+    assert started == []
+
+
 def test_tray_exit_uses_typed_shutdown_command() -> None:
     runtime, view, supervisor, _outputs, listener = make_runtime(with_tray=True)
     runtime.start()
@@ -2489,6 +2834,321 @@ def test_tray_exit_uses_typed_shutdown_command() -> None:
     tray.on_exit()
     runtime.drain_commands()
     assert tray.stopped and listener.stopped and supervisor.closed and view.stopped
+
+
+def test_pause_revokes_pending_results_and_only_cancels_automatic_playback() -> None:
+    from unittest.mock import Mock
+
+    from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
+
+    output = Mock()
+    speech = SpeechCoordinator(
+        clipboard=Mock(), selection_reader=Mock(), speech=output,
+        voice_selector=SpeechVoiceSelector("en-test"),
+    )
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech)
+    projected = []
+    runtime._result_output_module._present_automatic_pause = projected.append
+
+    def send(command):
+        runtime.enqueue(command)
+        runtime.drain_commands()
+
+    def start():
+        send(StartAction("describe", "short"))
+        workflow_id = view.snapshots[-1].session_id
+        controller = workflow(view, workflow_id)
+        supervisor.work[controller.snapshot.active_invocation_id]()
+        invocation = view.execute_action.invocations[-1]
+        assert invocation.result_route == "popup_and_speech"
+        return controller, invocation
+
+    def finish(controller, invocation):
+        controller.complete(
+            invocation, view.execute_action.actions[-1], InputDocument("dog", "selection"),
+            "A dog jumps.", ("speaker",),
+        )
+        if invocation.automatic_speech_generation is not None:
+            send(SpeakAcceptedResult(
+                invocation.workflow_id, invocation.invocation_id, invocation.automatic_speech_generation,
+            ))
+
+    controller, pending = start()
+    assert pending.automatic_speech_generation == 0
+    send(SetAutomaticSpeechPaused(True))
+    send(SetAutomaticSpeechPaused(False))
+    finish(controller, pending)
+    assert speech.current_identity is None
+
+    send(SetAutomaticSpeechPaused(True))
+    controller, muted = start()
+    assert muted.automatic_speech_generation is None
+    send(SetAutomaticSpeechPaused(False))
+    finish(controller, muted)
+    assert not controller.snapshot.speaking
+    assert not view.output_results
+
+    controller, fresh = start()
+    finish(controller, fresh)
+    automatic = speech.operation_for(fresh.workflow_id)
+    assert automatic and controller.snapshot.speaking
+    send(SetAutomaticSpeechPaused(True))
+    assert automatic in supervisor.cancelled
+    assert not controller.snapshot.speaking
+    assert [result.state for result in view.output_results] == ["pending", "cancelled"]
+    supervisor.work[automatic]()
+    output.speak.assert_not_called()
+
+    send(ToggleSpeech(fresh.workflow_id, operation_id="manual"))
+    send(SetAutomaticSpeechPaused(False))
+    send(SetAutomaticSpeechPaused(True))
+    assert speech.operation_for(fresh.workflow_id) == "manual"
+    supervisor.work["manual"]()
+    assert output.speak.call_args.args[0].text == "A dog jumps."
+    assert projected == [True, False, True, False, True, False, True]
+    send(SpeakSelectionOrClipboard())
+    assert speech.current_identity[1] == "global"
+    send(SetAutomaticSpeechPaused(True))
+    assert speech.current_identity[1] == "global"
+
+
+def test_english_description_shortcut_admits_the_configured_audio_route() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "describe", "short"))
+    runtime.drain_commands()
+    invocation_id = view.snapshots[-1].active_invocation_id
+    supervisor.work[invocation_id]()
+    (invocation,) = view.execute_action.invocations
+    assert invocation.result_route == "popup_and_speech"
+    workflow_id = view.snapshots[-1].session_id
+    assert invocation.workflow_id == workflow_id
+    assert outputs.spoken == []
+    controller = workflow(view, workflow_id)
+    controller.complete(invocation, view.execute_action.actions[-1], InputDocument("dog", "selection"), "A dog jumps.", ("speaker",))
+    runtime.enqueue(RegenerateResult(workflow_id))
+    runtime.drain_commands()
+    supervisor.work[controller.snapshot.active_invocation_id]()
+    assert view.execute_action.invocations[-1].result_route == "popup"
+
+
+def test_panel_audio_result_speaks_only_its_accepted_step() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    document = InputDocument("source", "selection")
+    admission = runtime._workflow_module.start_action(
+        "describe", "short", admission_origin="entry_panel",
+        input_target=InputTarget("external_text", document),
+    )
+    workflow_id = admission.workflow_id
+    controller = workflow(view, workflow_id)
+    invocation_id = controller.snapshot.active_invocation_id
+    supervisor.work[invocation_id]()
+    invocation = view.execute_action.invocations[-1]
+    assert invocation.result_route == "popup_and_speech"
+    controller.complete(invocation, view.execute_action.actions[-1], document, "A dog jumps.", ("speaker", "follow_up"))
+
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, "stale-step", 0))
+    runtime.drain_commands()
+    assert view.speech_coordinator.current_identity is None
+
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id, 0))
+    runtime.drain_commands()
+    original_id = view.speech_coordinator.operation_for(workflow_id)
+    assert original_id != invocation_id
+    assert controller.snapshot.speaking
+    supervisor.work[original_id]()
+    assert outputs.spoken == ["A dog jumps."]
+    assert not controller.snapshot.speaking
+
+    runtime.enqueue(ToggleSpeech(workflow_id, operation_id="newer-speech"))
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, invocation_id, 0))
+    runtime.drain_commands()
+    assert view.speech_coordinator.operation_for(workflow_id) == "newer-speech"
+
+
+def test_memory_assistant_shortcut_shows_one_cue_for_the_selected_phrase(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.models import LLMCompleted, LLMResult, SelectionCaptureOutcome, SelectionCaptureRequest
+    from ClipAI.platform.hotkey import create_hotkey_dispatcher
+    from ClipAI.services.execute_action import ActionExecutor
+    from ClipAI.services.input_resolver import InputResolver
+    from ClipAI.services.prompt_builder import PromptBuilder
+    from ClipAI.services.result_processor import ResultProcessor
+
+    bundle = load_config_bundle()
+    runtime, view, supervisor, outputs, _listener = make_runtime(config_bundle=bundle)
+    phrase = "scalloped edge"
+    cue = "想像扇貝殼的弧線連成一排，那一弧接一弧的邊就是 scalloped edge。"
+    clipboard = Mock(read_image=lambda: None, read_text=lambda: "unrelated clipboard")
+    selection = Mock(
+        begin_capture=lambda _target: SelectionCaptureRequest("test-capture", None),
+        capture=lambda *_args, **_kwargs: SelectionCaptureOutcome(text=phrase, status="selected"),
+    )
+    resolver = InputResolver(clipboard, selection)
+    runtime._workflow_module._input_resolver = resolver
+    runtime._workflow_module._execute_action = ActionExecutor(
+        input_resolver=resolver,
+        prompt_builder=PromptBuilder(bundle.app.system_prompt, bundle.output_profiles),
+        result_processor=ResultProcessor(bundle.output_profiles),
+        default_temperature=bundle.app.temperature,
+    )
+    requests = []
+
+    async def complete(_provider, request, _token, *, stream):
+        requests.append(request)
+        yield LLMCompleted(LLMResult(cue, "fake", request.model))
+
+    monkeypatch.setattr(FakeProvider, "execute", complete)
+    dispatcher = create_hotkey_dispatcher(
+        bundle.shortcuts.hotkey_map(), runtime.enqueue,
+        modifier_mode=bundle.app.modifier_mode,
+        timer_factory=lambda *_args: SimpleNamespace(start=lambda: None, cancel=lambda: None),
+    )
+    modifier_ctrl = SimpleNamespace(name="ctrl_l")
+    modifier_alt = SimpleNamespace(name="alt_l")
+    key_m = SimpleNamespace(char="m", vk=0x4D)
+    for key in (modifier_ctrl, modifier_alt, key_m):
+        dispatcher.on_press(key)
+    for key in (key_m, modifier_alt, modifier_ctrl):
+        dispatcher.on_release(key)
+    runtime.drain_commands()
+
+    controller = workflow(view, view.snapshots[-1].session_id)
+    supervisor.work[controller.snapshot.active_invocation_id]()
+    runtime.drain_commands()
+
+    assert len(requests) == 1
+    assert requests[0].messages[-1].content == f"【選文】\n{phrase}"
+    assert "最多兩個短句" in requests[0].messages[0].content
+    completed = view.snapshots[-1]
+    assert completed.status is SessionStatus.COMPLETED
+    assert completed.content == cue
+    assert completed.input_source == "selection"
+    assert outputs.spoken == [] and outputs.pasted == [] and outputs.copied == []
+
+
+def test_english_companion_plays_the_expression_then_the_example_from_the_accepted_step() -> None:
+    from unittest.mock import Mock
+
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
+
+    output = Mock()
+    output.speak.side_effect = [None, RuntimeError("temporary playback failure"), None]
+    speech = SpeechCoordinator(
+        clipboard=Mock(), selection_reader=Mock(), speech=output,
+        voice_selector=SpeechVoiceSelector("en-test"),
+    )
+    preferences = UserPreferencesCoordinator(GuidanceStore(UserPreferences()))
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech, guidance_preferences=preferences)
+    runtime._workflow_module._actions = load_config_bundle().actions
+    document = InputDocument("appetizer", "selection")
+    admission = runtime._workflow_module.start_action(
+        "english_companion", "short", admission_origin="entry_panel",
+        input_target=InputTarget("external_text", document),
+    )
+    controller = workflow(view, admission.workflow_id)
+    invocation_id = controller.snapshot.active_invocation_id
+    supervisor.work[invocation_id]()
+    invocation = view.execute_action.invocations[-1]
+    assert invocation.result_route == "popup_and_speech"
+    content = "appetizer\n**開胃菜**\nWe ordered an appetizer.\n記憶：先吃的小菜。"
+    controller.complete(invocation, view.execute_action.actions[-1], document, content, ("speaker",))
+    assert not output.speak.called
+
+    runtime.enqueue(SpeakAcceptedResult(admission.workflow_id, invocation_id, 0))
+    runtime.drain_commands()
+    assert controller.snapshot.speaking
+    supervisor.work[speech.operation_for(admission.workflow_id)]()
+
+    assert [call.args[0].text for call in output.speak.call_args_list] == [
+        "appetizer", "We ordered an appetizer.", "We ordered an appetizer.",
+    ]
+    assert [result.state for result in view.output_results] == ["pending", "succeeded"]
+    assert controller.snapshot.content == content
+    assert not controller.snapshot.speaking
+
+    def slow_down(request):
+        output.speak.side_effect = None
+        runtime.enqueue(SetSpeechSpeed("slow", "speed", True, admission.workflow_id, invocation_id))
+        runtime.drain_commands()
+
+    output.speak.side_effect = slow_down
+    runtime.enqueue(ToggleSpeech(admission.workflow_id, operation_id="example", target="example", step_id=invocation_id))
+    runtime.drain_commands()
+    supervisor.work["example"]()
+    replacement = speech.operation_for(admission.workflow_id)
+    assert replacement and replacement != "example"
+    assert controller.snapshot.speaking
+    supervisor.work[replacement]()
+    assert [(call.args[0].text, call.args[0].rate_override) for call in output.speak.call_args_list[-2:]] == [
+        ("We ordered an appetizer.", "+0%"), ("We ordered an appetizer.", "-25%"),
+    ]
+    assert not controller.snapshot.speaking
+
+    runtime.enqueue(ToggleSpeech(admission.workflow_id, operation_id="last-example", target="example", step_id=invocation_id))
+    runtime.drain_commands()
+    assert speech.operation_for(admission.workflow_id) == "last-example"
+    runtime.enqueue(CloseSession(admission.workflow_id))
+    runtime.drain_commands()
+    assert speech.operation_for(admission.workflow_id) is None
+    assert view.output_results[-1].operation_id == "last-example"
+    assert view.output_results[-1].state == "cancelled"
+
+
+def test_popup_speed_is_scoped_to_the_displayed_card_and_never_changes_global_selection() -> None:
+    from unittest.mock import Mock
+
+    from ClipAI.core.commands import SetPopupSpeechSpeed
+    from ClipAI.core.models import SelectionCaptureOutcome
+    from ClipAI.services.speech_coordinator import SpeechCoordinator, SpeechVoiceSelector
+
+    output = Mock()
+    selection = Mock()
+    selection.capture.return_value = SelectionCaptureOutcome("External selection", "selected")
+    preferences = UserPreferencesCoordinator(GuidanceStore(UserPreferences(speech_speed="fast")))
+    speech = SpeechCoordinator(
+        clipboard=Mock(), selection_reader=selection, speech=output,
+        voice_selector=SpeechVoiceSelector("en-test"), speech_rate=preferences.current_speech_rate,
+    )
+    runtime, view, supervisor, _, _ = make_runtime(speech_coordinator=speech, guidance_preferences=preferences)
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    first = WorkflowStep("first", "a", "Action", "input", "Card one", "plain_text")
+    second = WorkflowStep("second", "a", "Action", "input", "Card two", "plain_text")
+    controller._snapshot = controller.snapshot.evolve(
+        status=SessionStatus.COMPLETED, steps=(first, second),
+        displayed_step_index=0, content=first.result_text,
+    )
+
+    runtime.enqueue(SetPopupSpeechSpeed(workflow_id, "second", "super_fast"))  # stale/not displayed
+    runtime.enqueue(SetPopupSpeechSpeed(workflow_id, "first", "slow"))
+    runtime.drain_commands()
+    assert output.speak.call_count == 0
+    assert view.snapshots[-1].steps[0].popup_speech_speed == "slow"
+    assert controller.snapshot.steps[1].popup_speech_speed is None
+    assert preferences.current_speech_rate() == "+25%"
+
+    runtime.enqueue(ToggleSpeech(workflow_id, operation_id="first-card", step_id="first"))
+    runtime.drain_commands()
+    supervisor.work["first-card"]()
+
+    runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "speech", "short"))
+    runtime.drain_commands()
+    supervisor.work[next(reversed(supervisor.work))]()
+
+    controller._snapshot = controller.snapshot.evolve(displayed_step_index=1, content=second.result_text)
+    runtime.enqueue(SpeakAcceptedResult(workflow_id, "second", 0))
+    runtime.drain_commands()
+    supervisor.work[speech.operation_for(workflow_id)]()
+
+    assert [(call.args[0].text, call.args[0].rate_override) for call in output.speak.call_args_list] == [
+        ("Card one", "-25%"), ("External selection", "+25%"), ("Card two", "+25%"),
+    ]
 
 
 def test_speech_runs_as_supervised_output_and_can_stop() -> None:
@@ -2506,6 +3166,42 @@ def test_speech_runs_as_supervised_output_and_can_stop() -> None:
     work()
     assert outputs.spoken == ["speak me"]
     assert controller.snapshot.speaking is False
+
+
+@pytest.mark.parametrize("global_speech", [False, True])
+def test_typed_speech_failure_settles_and_only_notifies_for_global_speech(global_speech, monkeypatch):
+    from ClipAI.core.errors import SpeechUnavailableError
+
+    error = SpeechUnavailableError("network")
+
+    def fail():
+        raise error
+
+    notifier = Notifier()
+    if global_speech:
+        coordinator = GlobalSpeech()
+        monkeypatch.setattr(coordinator, "create_job", lambda **_: TextSpeechJob("tts", "global", "", fail))
+        runtime, view, supervisor, *_ = make_runtime(speech_coordinator=coordinator, notifier=notifier)
+        runtime.enqueue(SpeakSelectionOrClipboard())
+        task = "speech:tts"
+    else:
+        runtime, view, supervisor, *_ = make_runtime(notifier=notifier)
+        runtime.enqueue(StartAction("a", "short"))
+        runtime.drain_commands()
+        workflow_id = view.snapshots[-1].session_id
+        controller = workflow(view, workflow_id)
+        controller._snapshot = controller.snapshot.evolve(content="speak me")
+        create = view.speech_coordinator.create_text_job
+        monkeypatch.setattr(view.speech_coordinator, "create_text_job", lambda **kwargs: replace(create(**kwargs), run=fail))
+        runtime.enqueue(ToggleSpeech(workflow_id, operation_id="popup-speech"))
+        task = "popup-speech"
+    runtime.drain_commands()
+    supervisor.work[task]()
+    assert [result.state for result in view.output_results] == ["pending", "failed"]
+    assert view.output_results[-1].error.message == str(error)
+    assert notifier.messages == ([("ClipAI 朗讀", str(error))] if global_speech else [])
+    if not global_speech:
+        assert not controller.snapshot.speaking
 
 
 def test_global_speech_shortcut_stops_popup_speech_and_resets_speaker_state() -> None:
@@ -2698,6 +3394,7 @@ def test_dispatched_voice_paste_closes_the_unpinned_workflow_before_the_next_sho
         PasteTarget("hwnd:10", 42, "Notepad", "Untitled", 1),
     )
 
+    runtime._result_output_module._operations.begin(OutputOperationIntent("paste-op", workflow_id, "paste", "voice text"))
     runtime.enqueue(PasteOperationCompleted(
         "paste-op",
         workflow_id,
@@ -2707,6 +3404,140 @@ def test_dispatched_voice_paste_closes_the_unpinned_workflow_before_the_next_sho
 
     assert runtime._workflow_module.controller_for(workflow_id) is None
     assert runtime._workflow_module.has_foreground_workflow() is False
+
+
+def test_dispatched_action_paste_allows_next_voice_shortcut_to_create_fresh_draft() -> None:
+    runtime, view, _supervisor, _outputs, _listener = make_runtime(include_voice_input=True)
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+
+    runtime._result_output_module._operations.begin(OutputOperationIntent("paste-op", workflow_id, "paste", "output"))
+    runtime.enqueue(PasteOperationCompleted(
+        "paste-op",
+        workflow_id,
+        PasteOutcome("dispatched_unconfirmed", "dispatched_unconfirmed", "restored"),
+    ))
+    runtime.drain_commands()
+
+    assert runtime._workflow_module.controller_for(workflow_id) is not None
+    assert runtime._workflow_module.has_foreground_workflow() is False
+    assert runtime._user_control.focused_surface is None
+
+    admission = runtime._workflow_module.admit_voice_capture(VoiceCaptureIntent("shortcut"))
+
+    assert admission.kind == "create"
+    assert admission.message == ""
+
+
+def test_new_voice_workflow_is_an_editable_standby_draft_before_microphone_open() -> None:
+    runtime, _view, _supervisor, _outputs, _listener = make_runtime()
+
+    controller = runtime._workflow_module.create_voice_workflow(
+        "standby-voice-workflow",
+        None,
+    )
+
+    assert controller.snapshot.status is SessionStatus.VOICE_REVIEW
+    assert controller.snapshot.status_text == ""
+    assert controller.snapshot.available_actions == ("copy", "paste", "follow_up", "refine")
+    assert controller.snapshot.result_completeness == "complete"
+
+
+def test_refine_voice_draft_freezes_selection_before_submitting_provider_work() -> None:
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    workflow_id = "voice-workflow"
+    controller = runtime._workflow_module.create_voice_workflow(workflow_id, None)
+    controller._snapshot = controller.snapshot.evolve(
+        content="rough voice draft",
+        voice_origin=VoiceOrigin(None, "rough voice draft", 4),
+    )
+
+    runtime.enqueue(RefineVoiceDraftInPlace(workflow_id, 4, 6, 11))
+    runtime.drain_commands()
+
+    invocation_id = controller.snapshot.active_invocation_id
+    assert invocation_id is not None
+    assert invocation_id in supervisor.work
+    supervisor.work[invocation_id]()
+    args, kwargs = view.execute_action.refinements[0]
+    invocation = args[1]
+    assert invocation.input_target.document == InputDocument("voice", "voice_draft", workflow_id=workflow_id)
+    assert kwargs["target"].expected_revision == 4
+    assert kwargs["target"].selection_start == 6
+    assert kwargs["target"].selection_end == 11
+
+
+def test_refine_voice_draft_without_selection_targets_the_whole_draft() -> None:
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    workflow_id = "voice-workflow"
+    controller = runtime._workflow_module.create_voice_workflow(workflow_id, None)
+    controller._snapshot = controller.snapshot.evolve(
+        content="whole draft",
+        voice_origin=VoiceOrigin(None, "whole draft", 2),
+    )
+
+    runtime.enqueue(RefineVoiceDraftInPlace(workflow_id, 2, 5, 5))
+    runtime.drain_commands()
+    invocation_id = controller.snapshot.active_invocation_id
+    assert invocation_id is not None
+    supervisor.work[invocation_id]()
+
+    args, kwargs = view.execute_action.refinements[0]
+    assert args[1].input_target.document == InputDocument("whole draft", "voice_draft", workflow_id=workflow_id)
+    assert (kwargs["target"].selection_start, kwargs["target"].selection_end) == (0, 11)
+
+
+def test_refine_voice_draft_rejects_a_non_visible_workflow() -> None:
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    workflow_id = "voice-workflow"
+    controller = runtime._workflow_module.create_voice_workflow(workflow_id, None)
+    controller._snapshot = controller.snapshot.evolve(
+        content="voice draft",
+        voice_origin=VoiceOrigin(None, "voice draft", 1),
+    )
+    record = runtime._workflow_module._records[workflow_id]
+    runtime._workflow_module._records[workflow_id] = replace(record, presentation="headless")
+
+    runtime.enqueue(RefineVoiceDraftInPlace(workflow_id, 1, 0, 5))
+    runtime.drain_commands()
+
+    assert view.execute_action.refinements == []
+    assert supervisor.work == {}
+    assert controller.snapshot.content == "voice draft"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_revision", "selection", "active_invocation_id"),
+    (
+        (SessionStatus.COMPLETED, 4, (0, 5), None),
+        (SessionStatus.VOICE_REVIEW, 3, (0, 5), None),
+        (SessionStatus.VOICE_REVIEW, 4, (5, 6), None),
+        (SessionStatus.VOICE_REVIEW, 4, (0, 5), "already-active"),
+    ),
+)
+def test_refine_voice_draft_rejects_invalid_or_stale_intent_without_provider_submission(
+    status,
+    expected_revision,
+    selection,
+    active_invocation_id,
+) -> None:
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    workflow_id = "voice-workflow"
+    controller = runtime._workflow_module.create_voice_workflow(workflow_id, None)
+    controller._snapshot = controller.snapshot.evolve(
+        status=status,
+        content="voice draft",
+        voice_origin=VoiceOrigin(None, "voice draft", 4),
+        active_invocation_id=active_invocation_id,
+    )
+
+    runtime.enqueue(RefineVoiceDraftInPlace(workflow_id, expected_revision, *selection))
+    runtime.drain_commands()
+
+    assert view.execute_action.refinements == []
+    assert supervisor.work == {}
+    assert controller.snapshot.content == "voice draft"
 
 
 def test_completion_for_non_foreground_workflow_does_not_release_current_foreground() -> None:
@@ -2745,12 +3576,101 @@ def test_overlapping_paste_on_the_single_popup_is_rejected_without_cancelling_ac
     assert view.output_results[-1].operation_id == "new-paste"
     assert view.output_results[-1].state == "failed"
     assert "new-paste" not in supervisor.work
+    assert runtime._result_output_module._operations.active_intent("old-paste", workflow_id, "paste") is not None
+    assert [item.operation_id for item in runtime._user_control.interrupt_current().operations] == ["old-paste"]
 
     supervisor.work["old-paste"]()
     runtime.drain_commands()
 
     assert view.workflow_controller(workflow_id) is controller
     assert _outputs.pasted == ["first"]
+    assert _outputs.clipboard_bits == b"\x00\xfforiginal\x00"
+    assert [result.state for result in view.output_results if result.operation_id == "old-paste"] == [
+        "pending", "dispatched_unconfirmed",
+    ]
+
+
+def test_late_paste_completion_does_not_release_popup_or_copy_into_new_paste() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    controller._snapshot = controller.snapshot.evolve(content="result")
+    runtime.enqueue(PasteResult(workflow_id, operation_id="old-paste"))
+    runtime.drain_commands()
+
+    runtime.enqueue(PasteResult(workflow_id, operation_id="new-paste"))
+    supervisor.work["old-paste"]()
+    runtime.enqueue(PasteOperationCompleted(
+        "old-paste", workflow_id, PasteOutcome("failed", "not_dispatched", "not_required")
+    ))
+    runtime.drain_commands()
+
+    assert runtime._workflow_module.has_foreground_workflow()
+    assert runtime._result_output_module._operations.active_intent("new-paste", workflow_id, "paste") is not None
+    assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
+    assert [result.state for result in view.output_results if result.operation_id == "old-paste"] == ["pending"]
+
+
+def test_paste_registration_failure_recovers_frozen_popup_selection(monkeypatch) -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    controller = workflow(view, workflow_id)
+    controller._snapshot = controller.snapshot.evolve(content="whole result")
+    module = runtime._result_output_module
+
+    def fail_lease(_operation):
+        raise RuntimeError("lease unavailable")
+
+    monkeypatch.setattr(runtime._user_control, "begin", fail_lease)
+    runtime.enqueue(PasteResult(workflow_id, text="selected portion", operation_id="failed-start"))
+    runtime.drain_commands()
+
+    assert not module._paste_operations.has_active()
+    assert module._operations.active_intent("failed-start", workflow_id, "paste") is None
+    assert "failed-start" not in supervisor.work
+    assert outputs.clipboard_bits == b"selected portion"
+    assert [result.state for result in view.output_results if result.operation_id == "failed-start"] == ["failed"]
+
+
+def test_inline_submit_failure_keeps_original_clipboard() -> None:
+    runtime, _view, supervisor, outputs, _listener = make_runtime()
+    module = runtime._result_output_module
+
+    def fail_submit(*args, **kwargs):
+        raise RuntimeError("worker unavailable")
+
+    supervisor.submit = fail_submit
+    module.paste_inline("recognized text", PasteTarget("hwnd:1", 1, "Editor", "private", 1), "inline-1", "paste-1")
+    runtime.drain_commands()
+
+    assert not module._paste_operations.has_active()
+    assert module._operations.active_intent("paste-1", "", "paste") is None
+    assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
+
+
+def test_old_popup_failure_cannot_copy_after_new_inline_paste_settles() -> None:
+    runtime, view, supervisor, outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    workflow_id = view.snapshots[-1].session_id
+    module = runtime._result_output_module
+    module._operations.begin(OutputOperationIntent("old-popup", workflow_id, "paste", "old result"))
+    module.paste_inline("recognized text", PasteTarget("hwnd:1", 1, "Editor", "private", 1), "inline", "new-inline")
+    supervisor.work["new-inline"]()
+    runtime.drain_commands()
+
+    runtime.enqueue(PasteOperationCompleted(
+        "old-popup", workflow_id, PasteOutcome("failed", "not_dispatched", "not_required")
+    ))
+    runtime.drain_commands()
+
+    assert view.output_results[-1].operation_id == "old-popup"
+    assert view.output_results[-1].state == "failed"
+    assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
 
 
 def test_paste_captures_latest_target_when_operation_begins() -> None:
@@ -2888,7 +3808,8 @@ def test_failed_paste_fallback_copy_failure_settles_with_clipboard_reason() -> N
     runtime.drain_commands()
 
     assert view.output_results[-1].state == "failed"
-    assert view.output_results[-1].reason == "clipboard_unavailable"
+    assert view.output_results[-1].reason == "target_changed"
+    assert view.output_results[-1].recovery_reason == "clipboard_unavailable"
     assert outputs.clipboard_bits == b"\x00\xfforiginal\x00"
 
 
@@ -2943,3 +3864,310 @@ def test_unfocused_input_recovery_expiry_closes_only_matching_workflow():
     runtime.enqueue(ExpireInputRecovery(controller.snapshot.session_id, recovery.recovery_id))
     runtime.drain_commands()
     assert controller.snapshot.status is SessionStatus.CLOSED
+
+
+@pytest.mark.parametrize("source", ["selection", "clipboard"])
+def test_panel_question_admission_uses_frozen_source_without_capture_or_provider(source):
+    from ClipAI.core.models import InputTarget
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    transitions = []
+    admission = runtime._workflow_module.open_contextual_question(
+        input_target=InputTarget("external_text", InputDocument("frozen panel text", source)),
+        before_first_projection=transitions.append,
+    )
+    assert admission.accepted
+    controller = runtime._workflow_module.controller_for(admission.workflow_id)
+    assert controller.snapshot.status is SessionStatus.CONTEXT_QUESTION
+    assert controller.snapshot.contextual_source_text == "frozen panel text"
+    assert controller.snapshot.contextual_source_kind == source
+    assert controller.snapshot.active_invocation_id is None
+    assert supervisor.work == {}
+    assert view.execute_action.follow_ups == []
+    assert transitions == [admission.workflow_id]
+    runtime.enqueue(SubmitContextualQuestion(admission.workflow_id, "Why?"))
+    runtime.drain_commands()
+    invocation_id = controller.snapshot.active_invocation_id
+    supervisor.work[invocation_id]()
+    continuation = view.execute_action.follow_ups[-1][0][0]
+    assert continuation.question == "Why?"
+    request = continuation.build_request(default_system_prompt="", action_system_prompt=lambda: "", model="model", default_temperature=0.2)
+    assert request.messages[1].content == "<source_context>\nfrozen panel text\n</source_context>"
+
+
+@pytest.mark.parametrize("image_only", [False, True])
+def test_panel_question_rejects_invalid_source_before_surface_handoff(image_only):
+    from ClipAI.core.models import ImageContent, InputTarget
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    transitions = []
+    admission = runtime._workflow_module.open_contextual_question(
+        input_target=InputTarget("external_text", InputDocument("", "clipboard", image=ImageContent(b"image", "image/png")) if image_only else InputDocument("x" * 40_001, "selection")),
+        before_first_projection=transitions.append,
+    )
+    assert not admission.accepted
+    assert transitions == []
+    assert supervisor.work == {}
+    assert view.execute_action.follow_ups == []
+
+
+def test_panel_question_on_existing_result_preserves_workflow_and_source_identity():
+    from ClipAI.core.models import InputTarget
+    runtime, view, supervisor, _outputs, _listener = make_runtime()
+    runtime.enqueue(StartAction("a", "short"))
+    runtime.drain_commands()
+    controller = workflow(view, view.snapshots[-1].session_id)
+    invocation_id = controller.snapshot.active_invocation_id
+    supervisor.work[invocation_id]()
+    invocation = view.execute_action.invocations[-1]
+    controller.complete(invocation, view.actions.resolve("a", "short"), InputDocument("source", "selection"), "answer", ("follow_up",))
+    workflow_id = controller.snapshot.session_id
+    target = InputTarget("workflow_result", InputDocument("answer", "workflow_result", workflow_id, controller.snapshot.steps[-1].step_id))
+    before = controller.snapshot.question_composer_revision
+    tasks_before = set(supervisor.work)
+    transitions = []
+    admission = runtime._workflow_module.open_contextual_question(input_target=target, before_first_projection=transitions.append)
+    assert admission.workflow_id == workflow_id
+    assert controller.snapshot.question_composer_revision == before + 1
+    assert controller.snapshot.steps[-1].result_text == "answer"
+    assert set(supervisor.work) == tasks_before
+    assert transitions == [workflow_id]
+    stale = InputTarget("workflow_result", InputDocument("stale", "workflow_result", "missing-workflow", "missing-step"))
+    assert not runtime._workflow_module.open_contextual_question(input_target=stale, before_first_projection=transitions.append).accepted
+    assert transitions == [workflow_id]
+
+
+@pytest.mark.parametrize("case", [
+    "direct", "uia_fixture", "uia_line", "uia_browser_panel", "notepad", "other_editor", "native_unconfirmed", "needs_review", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "paragraph", "internal_break",
+    "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
+    "panel_once", "panel_switched", "panel_handoff_failed",
+])
+def test_english_direct_shortcut_pipeline(monkeypatch, case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.commands import SetEnglishDirectPaste, WorkflowStepAccepted
+    from ClipAI.core.models import (
+        DirectPastePreparation, LLMCompleted, LLMResult, SelectionCaptureOutcome, SelectionCaptureRequest, SelectionSource, DirectSelection,
+    )
+    from ClipAI.platform.hotkey import create_hotkey_dispatcher
+    from ClipAI.services.execute_action import ActionExecutor
+    from ClipAI.services.input_resolver import InputResolver
+    from ClipAI.services.prompt_builder import PromptBuilder
+    from ClipAI.services.result_processor import ResultProcessor
+
+    bundle = load_config_bundle()
+    panel = case.startswith("panel_") or case == "uia_browser_panel"
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=case != "disabled" and not panel)))
+    notifier = Notifier()
+    runtime, view, supervisor, outputs, _ = make_runtime(
+        config_bundle=bundle, guidance_preferences=prefs, notifier=notifier,
+    )
+    app = {"other_window": "Other", "notepad": "Notepad", "native_unconfirmed": "Notepad", "other_editor": "AnotherEditor"}.get(case, "WINWORD")
+    if case in {"paragraph", "internal_break"}:
+        app = "Notepad"
+    if panel:
+        app = "Notepad"
+    if case in {"uia_fixture", "uia_line", "uia_browser_panel"}:
+        app = {"uia_fixture": "SyntheticEditor", "uia_line": "LINE", "uia_browser_panel": "Browser"}[case]
+    target = PasteTarget("hwnd:20", 20, app, "", 2, external_focus_epoch=2)
+    runtime.enqueue(ExternalForegroundChanged(target))
+    source = SelectionSource(target.external_ref, "hwnd:21")
+    phrase = "我同意。" if case == "risk" else "早安。"
+    if case == "notepad":
+        phrase = "今天早上很高興見到你。"
+    if case in {"paragraph", "internal_break"}:
+        phrase = "早安。\r" if case == "paragraph" else "早\r安。"
+    if case in {"uia_line", "uia_browser_panel"}:
+        phrase = "synthetic morning greeting"
+    proof = DirectSelection(
+        source, "test", "doc", 3, 3 + len(phrase), phrase, app.casefold(),
+        document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor", "paragraph", "internal_break", "uia_line", "uia_browser_panel"} else b"",
+        method=("uia_selection" if case in {"uia_line", "uia_browser_panel"} else
+                "uia_fixture" if case == "uia_fixture" else ("word_range" if app == "WINWORD" else "native_edit")),
+    )
+    capture = Mock(return_value=(
+        SelectionCaptureOutcome(status="none") if case == "clipboard"
+        else SelectionCaptureOutcome(status="unknown", reason="uia_unsupported")
+        if case in {"notepad", "other_editor", "native_unconfirmed"}
+        else SelectionCaptureOutcome(text=phrase, status="selected")
+    ))
+    selection = Mock(
+        begin_capture=lambda _target: SelectionCaptureRequest("capture", source),
+        capture=capture,
+    )
+    resolver = InputResolver(Mock(read_image=lambda: None, read_text=lambda: "舊剪貼簿"), selection)
+    module = runtime._workflow_module
+    module._read_direct_selection = None if case == "unverified" else Mock(return_value=None if case == "other_window" else proof)
+    if case == "uia_fixture":
+        coordinator = runtime._result_output_module._paste_operations
+
+        def dispatch_fixture(captured, request, cancellation, owns):
+            assert captured == proof and owns()
+            return coordinator._dispatcher.dispatch(request.operation_id, request.target, cancellation)
+
+        coordinator._uia_fixture_dispatch = dispatch_fixture
+    module._input_resolver = resolver
+    module._execute_action = ActionExecutor(
+        input_resolver=resolver,
+        prompt_builder=PromptBuilder(bundle.app.system_prompt, bundle.output_profiles),
+        result_processor=ResultProcessor(bundle.output_profiles),
+        default_temperature=bundle.app.temperature,
+    )
+
+    async def complete(_provider, request, _token, *, stream):
+        if case == "provider_error":
+            raise InputError("Provider failed")
+        if case in {"notepad", "other_editor"}:
+            capture.assert_not_called()
+            assert phrase in request.messages[-1].content
+            assert "舊剪貼簿" not in request.messages[-1].content
+        assert case != "native_unconfirmed"
+        result = {"notepad": "Nice to see you this morning.", "empty": "", "mismatch": "Good morning.\nMore", "filtered": "Good morning.\nInput: extra"}.get(case, "Good morning.")
+        yield LLMCompleted(LLMResult(result, "fake", request.model, "length" if case == "truncated" else "stop"))
+
+    monkeypatch.setattr(FakeProvider, "execute", complete)
+    if panel:
+        runtime.drain_commands()
+        module.start_action(
+            "translate_to_english", "short", direct=True, admission_origin="entry_panel",
+            input_target=InputTarget(
+                "external_text", InputDocument(phrase, "selection"),
+                SelectionCaptureRequest("capture", source), DirectPastePreparation(proof),
+            ),
+            before_first_projection=(lambda _workflow_id: case != "panel_handoff_failed"),
+        )
+        assert not prefs.english_direct_paste
+        module._read_direct_selection.assert_not_called()
+        runtime.enqueue(ExternalForegroundChanged(replace(
+            target, observation_sequence=3, external_focus_epoch=3 if case == "panel_switched" else 2,
+        )))
+    elif case == "menu":
+        runtime.enqueue(StartAction("translate_to_english", "short"))
+    elif case == "notepad":
+        runtime._settle_editor_focus = lambda original, token: original == source and not token.is_cancelled
+        runtime._editor_is_current = lambda original: original == source
+        runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "translate_to_english", "short", editor_source=source))
+        runtime.drain_commands()
+        assert not module.foreground_workflow_id
+        # The first completion arrives after the second press has taken ownership.
+        runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(2), "translate_to_english", "short", editor_source=source))
+        supervisor.work["editor-focus:1"]()
+        runtime.drain_commands()
+        assert not module.foreground_workflow_id
+        supervisor.work["editor-focus:2"]()
+    elif case == "long":
+        runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), "translate_to_english", "long"))
+    else:
+        dispatcher = create_hotkey_dispatcher(
+            bundle.shortcuts.hotkey_map(), runtime.enqueue, modifier_mode=bundle.app.modifier_mode,
+            timer_factory=lambda *_args: SimpleNamespace(start=lambda: None, cancel=lambda: None),
+        )
+        keys = (SimpleNamespace(name="ctrl_l"), SimpleNamespace(name="alt_l"), SimpleNamespace(char="2", vk=0x32))
+        for key in keys:
+            dispatcher.on_press(key)
+        for key in reversed(keys):
+            dispatcher.on_release(key)
+    runtime.drain_commands()
+    workflow_id = module.foreground_workflow_id
+    controller = workflow(view, workflow_id)
+    step_id = controller.snapshot.active_invocation_id
+    if case == "changed":
+        runtime.enqueue(ExternalForegroundChanged(replace(target, observation_sequence=3)))
+    if case == "direct":
+        runtime.enqueue(SetEnglishDirectPaste(False, "toggle"))
+        runtime.drain_commands()
+        supervisor.work["english-direct-paste:toggle"]()
+        runtime.drain_commands()
+        assert not prefs.english_direct_paste
+    if case == "late":
+        runtime.enqueue(CloseSession(workflow_id))
+        runtime.drain_commands()
+    supervisor.work[step_id]()
+    runtime.drain_commands()
+    paste = runtime._result_output_module._paste_operations
+    if case == "native_unconfirmed":
+        assert controller.snapshot.status == SessionStatus.AWAITING_INPUT_CHOICE
+        assert controller.snapshot.input_recovery.clipboard_document.text == "舊剪貼簿"
+        assert paste.active is None and not outputs.pasted
+        return
+    if case in {"empty", "truncated", "late", "provider_error"}:
+        assert paste.active is None and not outputs.pasted
+        if case != "late":
+            assert controller.snapshot.status == SessionStatus.FAILED
+        return
+    if case in {"long", "disabled", "menu"}:
+        assert not view.attentions and view.snapshots[-1].content == "Good morning."
+        assert not view.snapshots[-1].output_preview_reason
+        module._read_direct_selection.assert_not_called()
+        assert paste.active is None
+        return
+    if case in {"unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered", "internal_break", "panel_switched", "panel_handoff_failed"}:
+        assert paste.active is None and "預覽" in view.attentions[-1].message
+        assert view.snapshots[-1].output_preview_reason == view.attentions[-1].message
+        assert view.snapshots[-1].content.startswith("Good morning.")
+        return
+    assert not view.snapshots and paste.active.target.direct_selection == proof
+    request = paste.active
+    if case == "needs_review":
+        from ClipAI.core.commands import PasteOperationCompleted
+        from ClipAI.core.models import PasteOutcome
+
+        runtime.enqueue(PasteOperationCompleted(
+            request.operation_id, workflow_id,
+            PasteOutcome("dispatched_unconfirmed", "dispatched_unconfirmed", "not_required",
+                         "Check the original field.", needs_review=True),
+            request.origin,
+        ))
+        runtime.drain_commands()
+        assert view.snapshots[-1].output_preview_reason == "Check the original field."
+        assert view.snapshots[-1].content == "Good morning."
+        assert not outputs.pasted and not outputs.copied
+        return
+    if case == "cancel":
+        paste.request_cancel(request.operation_id)
+    elif case == "failed":
+        paste.fail_to_start(request.operation_id, RuntimeError("原選取範圍已變更。"))
+    elif case == "repeat":
+        runtime.enqueue(WorkflowStepAccepted(workflow_id, step_id))
+        runtime.drain_commands()
+        assert paste.active is request
+    supervisor.work[request.operation_id]()
+    runtime.drain_commands()
+    assert outputs.copied == []
+    if case == "failed":
+        assert not outputs.pasted and "已變更" in view.attentions[-1].message
+    elif case == "cancel":
+        assert not outputs.pasted
+    else:
+        expected = {"notepad": "Nice to see you this morning.", "paragraph": "Good morning.\n"}
+        assert outputs.pasted == [expected.get(case, "Good morning.")] and not view.snapshots
+        assert notifier.messages == []
+
+
+@pytest.mark.parametrize(("action_id", "press"), [
+    ("translate_to_english", "short"), ("translate_to_english", "long"),
+    ("translate_to_traditional_chinese", "short"), ("translate_to_traditional_chinese", "long"),
+    ("shorten_content", "short"), ("shorten_content", "long"),
+    ("personal_style_informal", "short"), ("personal_style_oral", "short"),
+    ("personal_style_presentation", "short"),
+    ("intent_preserving_dictation_editor", "short"), ("intent_preserving_dictation_editor", "long"),
+    ("extract_screenshot_text", "short"), ("extract_screenshot_text", "long"),
+    ("english_companion", "short"), ("reading_friction", "short"),
+])
+def test_configured_shortcuts_request_the_saved_direct_output_only_for_supported_actions(monkeypatch, action_id, press):
+    from unittest.mock import Mock
+    from ClipAI.app.config_loader import load_config_bundle
+    from ClipAI.core.models import DIRECT_OUTPUT_ACTIONS
+
+    action = EntryActionRef(action_id, press)
+    prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(
+        english_direct_paste=True,
+        direct_replacement_actions=frozenset({action}),
+    )))
+    runtime, *_ = make_runtime(config_bundle=load_config_bundle(), guidance_preferences=prefs)
+    start = Mock()
+    monkeypatch.setattr(runtime._workflow_module, "start_action", start)
+    runtime.enqueue(ShortcutPressInvoked(ShortcutPressId(1), action_id, press))
+    runtime.drain_commands()
+    assert start.call_args.args == (action_id, press)
+    assert start.call_args.kwargs["direct"] is (action in DIRECT_OUTPUT_ACTIONS)

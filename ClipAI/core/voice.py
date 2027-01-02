@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
+
+from ClipAI.core.models import ControlSurfaceRef
 
 if TYPE_CHECKING:
-    from ClipAI.core.models import PasteTarget
+    from ClipAI.core.models import InlineInputMode, PasteTarget, PasteOutcome
 
 
 class VoiceLanguage(str):
@@ -60,6 +62,7 @@ class VoiceCapturePhase(str, Enum):
 class VoiceCaptureDestination(str, Enum):
     VOICE_DRAFT = "voice_draft"
     FOLLOW_UP = "follow_up"
+    INLINE = "inline"
 
 
 @dataclass(frozen=True)
@@ -69,9 +72,11 @@ class VoiceCaptureSurfaceContext:
     workflow_id: str
     follow_up_requested: bool = False
     selection: tuple[int, int] | None = None
+    inline_body_focused: bool = False
 
 
 class VoiceTransportFailure(str, Enum):
+    NETWORK = "network"
     PERMISSION_DENIED = "permission_denied"
     PERMISSION_BLOCKED = "permission_blocked"
     UNAVAILABLE = "unavailable"
@@ -126,6 +131,7 @@ class VoiceEngineFinalSegment:
     capture_id: VoiceCaptureId
     sequence: int
     text: str
+    promoted_interim: bool = False
 
     def __post_init__(self) -> None:
         if self.sequence < 0:
@@ -179,7 +185,37 @@ class VoiceFollowUpTarget:
     workflow_id: str
 
 
-VoiceCaptureTarget: TypeAlias = VoiceDraftTarget | VoiceFollowUpTarget
+@dataclass(frozen=True)
+class PopupDictationTarget:
+    workflow_id: str
+    field: Literal["body", "follow_up"]
+    field_id: str
+    text: str = field(repr=False)
+    start: int
+    end: int
+    step_id: str | None = None
+    draft_revision: int | None = None
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start <= self.end <= len(self.text):
+            raise ValueError("Popup dictation selection range is invalid")
+
+
+@dataclass(frozen=True)
+class VoiceInlineTarget:
+    """A non-Workflow dictation target frozen when capture is requested."""
+
+    interaction_id: str
+    paste_target: PasteTarget | None
+    mode: InlineInputMode = "choice"
+    popup: PopupDictationTarget | None = None
+
+    @property
+    def can_deliver(self) -> bool:
+        return self.paste_target is not None or self.popup is not None
+
+
+VoiceCaptureTarget: TypeAlias = VoiceDraftTarget | VoiceFollowUpTarget | VoiceInlineTarget
 
 
 @dataclass(frozen=True)
@@ -236,3 +272,54 @@ class VoiceProjection:
     silence_detected: bool = False
     capture_destination: VoiceCaptureDestination | None = None
     remaining_seconds: int | None = None
+    pending_language: VoiceLanguage | None = None
+    inline_workflow_id: str | None = None
+
+
+@dataclass(frozen=True)
+class VoiceCaptureIntent:
+    """Explicit request for a Voice capture destination."""
+
+    trigger: Literal["shortcut", "popup", "inline"]
+    workflow_id: str | None = None
+    focused_surface: ControlSurfaceRef | None = None
+    active_voice_workflow_id: str | None = None
+
+
+@dataclass(frozen=True)
+class VoiceCaptureAdmission:
+    """Immutable destination decision shared by both Voice triggers."""
+
+    kind: Literal["create", "voice_review", "follow_up", "continue", "popup_editor", "rejected"]
+    workflow_id: str | None = None
+    target: VoiceDraftTarget | VoiceFollowUpTarget | None = None
+    message: str = ""
+
+
+InlineDictationPhase: TypeAlias = Literal[
+    "starting", "listening", "finalizing", "cancelling", "awaiting",
+    "refining", "pasting", "settled", "recovery", "cancel_unconfirmed", "closed",
+]
+InlineDelivery: TypeAlias = Literal["raw", "refine"]
+InlineCaptureNotice: TypeAlias = VoiceTransportFailure | Literal["no_speech", "time_limit", "missing_segment", "cancel_timeout"]
+
+
+@dataclass(frozen=True)
+class InlineDictationView:
+    """Complete interaction projection, produced only by the Voice owner."""
+
+    interaction_id: str
+    phase: InlineDictationPhase = "starting"
+    chosen: InlineDelivery | None = None
+    preview_refine: bool = False
+    allow_refine: bool = True
+    audio_level: float = 0.0
+    silence_detected: bool = False
+    countdown_seconds: int | None = None
+    text: str = field(default="", repr=False)
+    message: str = ""
+    paste_outcome: PasteOutcome | None = None
+    copy_state: Literal["idle", "pending", "succeeded", "failed"] = "idle"
+    capture_notice: InlineCaptureNotice | None = None
+    transferring: bool = False
+    popup_destination: bool = False

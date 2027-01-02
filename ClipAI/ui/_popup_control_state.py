@@ -205,6 +205,15 @@ class _PopupControlState:
         return self._focused_inside
 
     @property
+    def accepts_result_keyboard_action(self) -> bool:
+        return (
+            self._visible
+            and not self._owned_dialog_active
+            and not self._withdrawn_for_paste
+            and "paste" not in self._operations
+        )
+
+    @property
     def owns_focus(self) -> bool:
         return (
             self._focused_inside
@@ -244,6 +253,8 @@ class _PopupControlState:
                 return (SetOutputActionEnabled(_slot_id(result.kind), False),)
             return ()
         if current_operation_id != result.operation_id:
+            if result.kind == "paste" and current_operation_id and result.reason == "another_paste_active":
+                return (ShowOutputMessage(result.error.message if result.error else "正在貼上", 1500),)
             return ()
 
         self._operations.pop(result.kind, None)
@@ -491,6 +502,8 @@ def _feedback_actions(
             actions.append(ShowOutputMessage(result.message, 3000))
         return tuple(actions)
     if result.state == "cancelled" and result.kind == "paste":
+        if result.recovery_reason is not None and result.error is not None:
+            return (ShowOutputMessage(result.error.message, 2500),)
         return (ShowOutputMessage(result.message or "已取消貼上", 1500),)
     if result.state == "failed":
         actions = [PulseOutputAction(slot_id, error=True)]

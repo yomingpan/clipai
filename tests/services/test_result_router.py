@@ -16,11 +16,13 @@ def test_speech_route_uses_injected_sink_without_popup() -> None:
     spoken = []
     popup = []
     class Sink:
-        async def speak_result(self, text: str, workflow_id: str, cancellation) -> None:
+        async def speak_result(self, text: str, workflow_id: str, cancellation, *, output_profile) -> None:
             del workflow_id, cancellation
-            spoken.append(text)
-    asyncio.run(ResultRouter(Sink()).route("speech", ProcessedResult("text"), popup_sink=popup.append))
-    assert spoken == ["text"]
+            spoken.append((text, output_profile))
+    asyncio.run(ResultRouter(Sink()).route(
+        "speech", ProcessedResult("text", "english_learning_compact"), popup_sink=popup.append,
+    ))
+    assert spoken == [("text", "english_learning_compact")]
     assert popup == []
 
 

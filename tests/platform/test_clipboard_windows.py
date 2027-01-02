@@ -238,3 +238,122 @@ def test_snapshot_does_not_treat_bitmap_handle_as_global_memory() -> None:
         clipboard.write_text("__CLIPAI_TEST_RESTORE__")
         owned_sequence = clipboard.sequence_number()
         clipboard.restore_if_unchanged(original, owned_sequence)
+
+@pytest.mark.parametrize("case", ["finalize", "external", "cancel"])
+def test_guarded_paste_tracks_native_commit_and_preserves_newer_clipboard(monkeypatch, case, caplog):
+    from types import SimpleNamespace
+    from ClipAI.core.state import CancellationToken
+    from ClipAI.services.clipboard_transaction import ClipboardTransactionCoordinator
+
+    sequence = 10
+    formats = {8: 80}
+    marker_data = b"unique-trial-marker"
+    marker = ctypes.create_string_buffer(marker_data)
+    close_count = 0
+    token = CancellationToken()
+    events = []
+
+    def empty():
+        nonlocal sequence
+        sequence += 1
+        formats.clear()
+        return True
+
+    def put(format_id, handle):
+        nonlocal sequence
+        formats[format_id] = handle
+        sequence += 1
+        return handle
+
+    def close():
+        nonlocal sequence, close_count
+        close_count += 1
+        if close_count == 1:
+            sequence += 1
+            if case == "external":
+                formats.clear()
+                formats[13] = 900
+            elif case == "cancel":
+                token.cancel()
+        return True
+
+    owners, opened = [], []
+
+    def create(*args):
+        assert args[8].value == ctypes.c_void_p(-3).value
+        owners.append(100)
+        return 100
+
+    def open_clipboard(owner):
+        assert owner in owners
+        opened.append(owner)
+        return True
+
+    def destroy(owner):
+        owners.remove(owner)
+        return True
+
+    user = SimpleNamespace(
+        CreateWindowExW=create, DestroyWindow=destroy,
+        OpenClipboard=open_clipboard, CloseClipboard=close, EmptyClipboard=empty,
+        GetClipboardSequenceNumber=lambda: sequence, SetClipboardData=put,
+        GetClipboardData=lambda format_id: formats.get(format_id),
+    )
+    kernel = SimpleNamespace(
+        GlobalSize=lambda _: len(marker_data), GlobalLock=lambda _: ctypes.addressof(marker),
+        GlobalUnlock=lambda _: True, GlobalFree=lambda _: True,
+    )
+    monkeypatch.setattr(clipboard_module.ctypes, "windll", SimpleNamespace(user32=user, kernel32=kernel))
+    monkeypatch.setattr(clipboard_module, "_configure_clipboard_functions", lambda *_: None)
+    monkeypatch.setattr(clipboard_module, "_global_memory", lambda data, _: {
+        b"image": 80, b"paste": 130, marker_data: 140,
+    }[data])
+
+    original = WindowsClipboardSnapshot((_ClipboardFormatSnapshot(8, b"image"),))
+    transient = WindowsClipboardSnapshot((
+        _ClipboardFormatSnapshot(13, b"paste"), _ClipboardFormatSnapshot(0xC123, marker_data),
+    ))
+    clipboard = SystemClipboard()
+    def locked_snapshot(*_):
+        nonlocal sequence
+        sequence += 1  # delayed rendering under the snapshot lock
+        return original, sequence
+
+    monkeypatch.setattr(clipboard_module, "_snapshot_open_clipboard", locked_snapshot)
+    monkeypatch.setattr(clipboard_module, "_marked_transient_text", lambda _: transient)
+
+    def dispatch(owns):
+        assert owns()
+        events.append("paste")
+        return "dispatched"
+
+    coordinator = ClipboardTransactionCoordinator(clipboard)
+    result = coordinator.use_temporary_text("test", "synthetic", lambda: pytest.fail("unguarded"),
+                                            token, guarded_work=dispatch)
+    if case == "external":
+        assert result.error is not None
+        assert formats == {13: 900}
+        assert "stage=commit_format_handle_changed format_role=payload" in caplog.text
+    else:
+        assert result.cleanup == "restored"
+        assert formats == {8: 80}
+    assert events == (["paste"] if case == "finalize" else [])
+    assert result.cancelled is (case == "cancel")
+    assert opened and not owners
+
+@pytest.mark.parametrize("owner_created", [False, True])
+def test_clipboard_owner_fails_closed_and_destroys_on_body_failure(monkeypatch, owner_created):
+    from types import SimpleNamespace
+
+    destroyed = []
+    user = SimpleNamespace(
+        CreateWindowExW=lambda *_: 100 if owner_created else None,
+        DestroyWindow=lambda hwnd: destroyed.append(hwnd) or True,
+    )
+    monkeypatch.setattr(clipboard_module, "_native_write_error", lambda api: OSError(api))
+    expected = "body failure" if owner_created else "CreateWindowExW"
+    with pytest.raises(OSError, match=expected):
+        with clipboard_module._clipboard_owner(user):
+            assert owner_created
+            raise OSError("body failure")
+    assert destroyed == ([100] if owner_created else [])
