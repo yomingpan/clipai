@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from dataclasses import dataclass
 import logging
 import threading
@@ -527,3 +529,58 @@ def test_uncertain_direct_write_does_not_settle_as_success():
     result = paste_outcome_result(intent, outcome)
     assert result.state == "failed"
     assert result.error.message == "Check the target."
+
+
+@pytest.mark.parametrize("entry", ["shortcut", "panel"])
+@pytest.mark.parametrize(("action_id", "press", "method", "shape", "accepted"), [
+    ("translate_to_english", "short", "native_edit", "selection", True),
+    ("translate_to_english", "long", "native_edit", "selection", True),
+    ("translate_to_traditional_chinese", "short", "native_edit", "selection", True),
+    ("shorten_content", "short", "native_edit", "selection", True),
+    ("shorten_content", "long", "native_edit", "selection", True),
+    ("personal_style_informal", "short", "native_edit", "selection", True),
+    ("personal_style_oral", "short", "native_edit", "selection", True),
+    ("personal_style_presentation", "short", "native_edit", "selection", True),
+    ("intent_preserving_dictation_editor", "short", "native_edit", "selection", True),
+    ("extract_screenshot_text", "short", "native_edit", "caret", True),
+    ("extract_screenshot_text", "long", "native_edit", "caret", True),
+    ("extract_screenshot_text", "short", "native_edit", "selection", False),
+    ("extract_screenshot_text", "short", "word_range", "caret", False),
+    ("shorten_content", "short", "word_range", "selection", False),
+    ("translate_to_english", "long", "uia_fixture", "selection", False),
+    ("shorten_content", "short", "native_edit", "caret", False),
+    ("shorten_content", "short", None, "selection", False),
+])
+def test_direct_edit_capability_is_shared_by_both_inputs(entry, action_id, press, method, shape, accepted):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from ClipAI.core.models import (
+        DirectPastePreparation, DirectSelection, EntryActionRef, InputTarget,
+        SelectionCaptureRequest, SelectionSource, WorkflowStep,
+    )
+    from ClipAI.services.english_direct_paste import bind_english_paste
+
+    target = replace(TARGET, application_name="IndependentEditor")
+    source = SelectionSource(target.external_ref, "hwnd:11")
+    text = "synthetic" if shape == "selection" else ""
+    proof = None if method is None else DirectSelection(
+        source, "tested", "draft", 3, 3 + len(text), text, "independenteditor", b"proof", method,
+    )
+    prepared = DirectPastePreparation(proof) if entry == "panel" else None
+    capture = Mock(return_value=proof)
+    action = EntryActionRef(action_id, press)
+    intent = bind_english_paste(
+        "step", InputTarget("external_text", selection_request=SelectionCaptureRequest("test", source),
+                           prepared_direct_paste=prepared),
+        target, capture, action=action,
+    )
+    assert (intent.target is not None) is accepted
+    assert capture.call_count == (1 if entry == "shortcut" else 0)
+    step = WorkflowStep(
+        "step", action_id, "Synthetic action", text, "result", "plain_text",
+        press_type=press, input_source="screenshot" if action_id == "extract_screenshot_text" else "selection",
+        provider_text_unchanged=True,
+    )
+    assert bool(intent.preview_reason(step, target)) is not accepted
+    assert intent.preview_reason(step, replace(target, external_focus_epoch=100))

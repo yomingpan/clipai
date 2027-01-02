@@ -4143,8 +4143,13 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
 
 @pytest.mark.parametrize(("action_id", "press"), [
     ("translate_to_english", "short"), ("translate_to_english", "long"),
-    ("shorten_content", "short"), ("intent_preserving_dictation_editor", "short"),
-    ("extract_screenshot_text", "short"), ("english_companion", "short"), ("reading_friction", "short"),
+    ("translate_to_traditional_chinese", "short"), ("translate_to_traditional_chinese", "long"),
+    ("shorten_content", "short"), ("shorten_content", "long"),
+    ("personal_style_informal", "short"), ("personal_style_oral", "short"),
+    ("personal_style_presentation", "short"),
+    ("intent_preserving_dictation_editor", "short"), ("intent_preserving_dictation_editor", "long"),
+    ("extract_screenshot_text", "short"), ("extract_screenshot_text", "long"),
+    ("english_companion", "short"), ("reading_friction", "short"),
 ])
 def test_configured_shortcuts_request_the_saved_direct_output_only_for_supported_actions(monkeypatch, action_id, press):
     from unittest.mock import Mock

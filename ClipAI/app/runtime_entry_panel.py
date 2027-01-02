@@ -38,7 +38,8 @@ from ClipAI.core.ports import EntryPanelPresenter, ExternalWindowActivator
 from ClipAI.core.state import CancellationToken
 from ClipAI.services.action_catalog import ActionCatalog
 from ClipAI.services.entry_panel import EntryPanelCoordinator
-from ClipAI.services.english_direct_paste import direct_target_matches, prepare_direct_paste
+from ClipAI.core.models import OCR_INSERTION_ACTIONS
+from ClipAI.services.english_direct_paste import direct_selection_supports_action, direct_target_matches, prepare_direct_paste
 from ClipAI.services.entry_input_preview import build_entry_input_preview, allows_entry_panel_clipboard_fallback, resolve_entry_action_input
 from ClipAI.services.input_resolver import InputResolver
 from ClipAI.services.input_target_resolver import InputTargetResolver
@@ -395,10 +396,10 @@ class EntryPanelRuntimeModule:
 
         def register_handoff(workflow_id: str) -> bool | None:
             proof = target.prepared_direct_paste.selection if target.prepared_direct_paste is not None else None
-            eligible = proof is not None and (
-                document.source == "selection" and bool(proof.text)
-                or document.source == "screenshot" and proof.method == "native_edit"
-                and proof.start == proof.end and not proof.text
+            eligible = (
+                proof is not None
+                and document.source == ("screenshot" if action in OCR_INSERTION_ACTIONS else "selection")
+                and direct_selection_supports_action(action, proof)
             )
             if eligible and proof is not None:
                 read_target = self._read_current_paste_target

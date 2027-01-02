@@ -125,6 +125,20 @@ def direct_target_matches(window: ExternalWindowRef, target: PasteTarget | None)
     )
 
 
+def direct_selection_supports_action(action: EntryActionRef, proof: DirectSelection) -> bool:
+    """Check adapter evidence and operation shape before handing back focus."""
+    if action in OCR_INSERTION_ACTIONS:
+        return (
+            proof.method == "native_edit" and proof.start == proof.end
+            and not proof.text and bool(proof.document_fingerprint)
+        )
+    if not proof.text or proof.start >= proof.end:
+        return False
+    if proof.method == "native_edit":
+        return True
+    return action == ENGLISH_TRANSLATION and proof.method in {"word_range", "uia_fixture"}
+
+
 def bind_english_paste(
     step_id: str, source: InputTarget, target: PasteTarget | None,
     read_direct_selection: Callable[[SelectionSource], DirectSelection | None] | None,
@@ -149,10 +163,9 @@ def bind_english_paste(
     if proof is None:
         reason = UNVERIFIED if app == "winword" else "無法確認原欄位支援可復原的文字替換，已改為預覽。"
         return EnglishPasteIntent(step_id, None, reason)
-    if action in OCR_INSERTION_ACTIONS:
-        if proof.method != "native_edit" or proof.start != proof.end or proof.text or not proof.document_fingerprint:
+    if not direct_selection_supports_action(action, proof):
+        if action in OCR_INSERTION_ACTIONS:
             return EnglishPasteIntent(step_id, None, "OCR 需要原本的文字游標，已改為預覽。")
-    elif not proof.text:
         return EnglishPasteIntent(step_id, None, "來源沒有可替換的選取文字，已改為預覽。")
     if (proof.application != app or proof.source != request.source or not proof.build
             or not proof.document or proof.start < 0 or proof.end - proof.start != len(proof.text.encode("utf-16-le")) // 2):
