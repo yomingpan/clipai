@@ -65,20 +65,19 @@ Press type.
 - An active Inline interaction or unpinned foreground Popup may claim physical
   Escape. The native filter suppresses only an unmodified key-down and its
   matching key-up; Ctrl, Alt, Shift, and Windows key chords pass through.
-- With the translation binding registered as Ctrl+Alt+2, the Windows hook
-  consumes the top-row 2 press independently of the foreground application if Ctrl and left Alt
-  are down and Shift, Right Alt, and Windows are up. It queues one press and
-  one release for the normal short/long dispatcher, suppresses repeats,
-  and preserves the original ownership until key-up. The first claimed press
-  applies the native Alt menu mask once so native menus do not interpret the
-  remaining modifier events as menu navigation. Modifier events keep flowing
-  to Windows. An already-held 2, keypad 2, injected events,
-  and unregistered bindings keep their normal native handling. When 2 is
-  already down before the chord is complete, the hook cannot retroactively
-  consume it. The normal semantic listener remains in charge of that order.
-  For a claimed trigger, the message loop uses the hook's keydown decision
-  and editor snapshot even if the modifier state has already changed.
-  A missing snapshot does not authorize a later external editor.
+- The Windows hook derives printable Ctrl+Alt ownership from unique effective
+  shortcut bindings. It requires Ctrl and left Alt down, Shift, Right Alt
+  and Windows up, and a fresh top-row digit, letter or OEM keydown.
+  Only the trigger's down, repeats and matching up are consumed. The Alt
+  menu mask is sent once per claim. An already-held or passed-through
+  trigger stays passive until released, including when modifiers arrive
+  late. Numpad, injected events, unrelated bindings and reserved modifier
+  combinations retain native handling. The semantic queue gets one down
+  and up, and uses the native owner even if modifiers have already changed.
+- Configured direct-output Actions snapshot their original editor on the
+  first owned trigger. An absent snapshot does not authorize a later
+  external editor. Paste capability admission and the single clipboard
+  transaction remain independent from shortcut ownership.
 
 ## Observation lease
 

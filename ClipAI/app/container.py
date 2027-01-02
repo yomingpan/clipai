@@ -367,6 +367,11 @@ def build_runtime(
             inline_escape_owner=lambda: voice_controller.active_inline_interaction_id() is not None,
             popup_escape_owner=lambda: workflow_module.unpinned_foreground_popup_id() is not None,
             capture_direct_origin=capture_direct_origin,
+            capture_origin_shortcuts=frozenset(
+                shortcut_id for shortcut_id in shortcut_map
+                if any(ref.action_id == bundle.shortcuts.definition(shortcut_id).action_id
+                       for ref in DIRECT_OUTPUT_ACTIONS)
+            ),
         )
 
     user_control = UserControlCoordinator()

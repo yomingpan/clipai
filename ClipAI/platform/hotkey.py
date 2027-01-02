@@ -40,8 +40,8 @@ _VK_ALPHA_MAP = {code: chr(code).lower() for code in range(65, 91)}
 _ENTRY_PANEL_CONFLICT_KEYS = frozenset({"altgr", "cmd", "tab", "f4", "space"})
 _LLKHF_INJECTED = 0x10
 _ESCAPE_MODIFIER_KEYS = (*MODIFIER_KEYS, "cmd")
-_TRANSLATION_BINDING = frozenset({"ctrl", "alt", "2"})
-_VK_TOP_ROW_2 = 0x32
+_OWNED_MODIFIERS = frozenset({"ctrl", "alt"})
+_PRINTABLE_TRIGGERS = _VK_DIGIT_MAP | _VK_ALPHA_MAP | WINDOWS_OEM_KEY_TOKENS
 _KEY_DOWN_MESSAGES = (0x0100, 0x0104)
 _KEY_UP_MESSAGES = (0x0101, 0x0105)
 
@@ -78,22 +78,24 @@ class _WindowsHotkeyEventFilter:
         key_is_pressed: Callable[[str], bool | None] = windows_key_is_pressed,
         inline_escape_owner: Callable[[], bool] = lambda: False,
         popup_escape_owner: Callable[[], bool] = lambda: False,
+        capture_origin_shortcuts: frozenset[str] = frozenset({"translate_to_english"}),
     ) -> None:
         self._dispatcher = dispatcher
         self._mask_menu = mask_menu
         self._key_is_pressed = key_is_pressed
         self._inline_escape_owner = inline_escape_owner
         self._popup_escape_owner = popup_escape_owner
+        self._capture_origin_shortcuts = capture_origin_shortcuts
         self._listener = None
         self._esc_suppressed = False
         # None until down, otherwise remember both pass-through and consumed
         # presses so auto-repeat cannot change ownership mid-press.
-        self._translation_trigger_consumed: bool | None = None
-        self._translation_presses: deque[tuple[bool, SelectionSource | None]] = deque()
+        self._trigger_owners: dict[int, str | None] = {}
+        self._pending_presses: dict[int, deque[tuple[str | None, SelectionSource | None]]] = {}
 
-    @property
-    def holds_translation_trigger(self) -> bool:
-        return self._translation_trigger_consumed is True
+    def holds_trigger(self, token: str) -> bool:
+        return any(_PRINTABLE_TRIGGERS[vk] == token and owner is not None
+                   for vk, owner in self._trigger_owners.items())
 
     def bind_listener(self, listener) -> None:
         self._listener = listener
@@ -108,19 +110,21 @@ class _WindowsHotkeyEventFilter:
             listener._message_loop.post(listener._WM_PROCESS, message, vk)
         listener.suppress_event()
 
-    def _claim_translation_trigger(self) -> bool:
-        return (
-            self._listener is not None
-            and self._dispatcher.can_consume_translation_trigger
-            and self._key_is_pressed("ctrl") is True
-            and self._key_is_pressed("alt") is True
-            and all(self._key_is_pressed(key) is False for key in ("altgr", "shift", "cmd", "top_row_2"))
-        )
+    def _claim_trigger(self, token: str) -> str | None:
+        owner = self._dispatcher.consumable_shortcut(token)
+        if self._listener is None or owner is None:
+            return None
+        physical_token = f"top_row_{token}" if token.isdigit() else token
+        if (
+            all(self._key_is_pressed(key) is True for key in _OWNED_MODIFIERS)
+            and all(self._key_is_pressed(key) is False for key in ("altgr", "shift", "cmd", physical_token))
+        ):
+            return owner
+        return None
 
-    def take_translation_press(self, key) -> tuple[bool, SelectionSource | None]:
-        if getattr(key, "vk", None) == _VK_TOP_ROW_2 and self._translation_presses:
-            return self._translation_presses.popleft()
-        return False, None
+    def take_trigger_press(self, key) -> tuple[str | None, SelectionSource | None] | None:
+        queue = self._pending_presses.get(getattr(key, "vk", None))
+        return queue.popleft() if queue else None
 
     def _mask_consumed_alt_menu(self) -> None:
         try:
@@ -133,23 +137,22 @@ class _WindowsHotkeyEventFilter:
         if not _allow_physical_windows_key(message, data):
             return False
         vk = int(getattr(data, "vkCode", 0))
-        if vk == _VK_TOP_ROW_2:
+        token = _PRINTABLE_TRIGGERS.get(vk)
+        if token is not None and self._dispatcher.has_consumable_binding(token):
             if message in _KEY_DOWN_MESSAGES:
-                first_down = self._translation_trigger_consumed is None
-                if first_down:
-                    self._translation_trigger_consumed = self._claim_translation_trigger()
-                if not self.holds_translation_trigger or first_down:
-                    source = capture_windows_source() if self.holds_translation_trigger else None
-                    self._translation_presses.append((self.holds_translation_trigger, source))
-                if self.holds_translation_trigger:
-                    if first_down:
-                        # Keep native menus from seeing a bare Alt gesture.
+                first = vk not in self._trigger_owners
+                if first:
+                    self._trigger_owners[vk] = self._claim_trigger(token)
+                owner = self._trigger_owners[vk]
+                if owner is None or first:
+                    source = capture_windows_source() if owner in self._capture_origin_shortcuts else None
+                    self._pending_presses.setdefault(vk, deque()).append((owner, source))
+                if owner is not None:
+                    if first:
                         self._mask_consumed_alt_menu()
-                    self._suppress_trigger_event(message, vk, forward=first_down)
+                    self._suppress_trigger_event(message, vk, forward=first)
             elif message in _KEY_UP_MESSAGES:
-                consumed = self.holds_translation_trigger
-                self._translation_trigger_consumed = None
-                if consumed:
+                if self._trigger_owners.pop(vk, None) is not None:
                     self._suppress_trigger_event(message, vk)
         if vk == 0x1B:  # VK_ESCAPE
             if message in (0x0100, 0x0104):
@@ -318,7 +321,18 @@ class _HotkeyDispatcher:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._hotkeys = [(shortcut_id, frozenset(tokens)) for shortcut_id, tokens in hotkeys]
-        self._translation_trigger_registered = ("translate_to_english", _TRANSLATION_BINDING) in self._hotkeys
+        self._consumable: dict[str, str] = {}
+        ambiguous: set[str] = set()
+        for shortcut_id, tokens in self._hotkeys:
+            triggers = tokens - _OWNED_MODIFIERS
+            if not _OWNED_MODIFIERS.issubset(tokens) or len(triggers) != 1:
+                continue
+            trigger = next(iter(triggers))
+            if trigger in self._consumable:
+                ambiguous.add(trigger)
+            self._consumable[trigger] = shortcut_id
+        for trigger in ambiguous:
+            self._consumable.pop(trigger)
         self._solo_shortcut_id = next((sid for sid, tokens in self._hotkeys if tokens == {RIGHT_ALT_TOKEN}), None)
         self._hotkeys = [(sid, tokens) for sid, tokens in self._hotkeys if tokens != {RIGHT_ALT_TOKEN}]
         self._solo: _SoloPressState | None = None
@@ -341,6 +355,7 @@ class _HotkeyDispatcher:
             }
         )
         self._pressed: set[str] = set()
+        self._native_pass_through: set[str] = set()
         self._active: dict[str, _HotkeyState] = {}
         self._escape: _HotkeyState | None = None
         self._timer_generation = 0
@@ -352,10 +367,14 @@ class _HotkeyDispatcher:
         self._lock = threading.RLock()
         self._stopped = False
 
-    @property
-    def can_consume_translation_trigger(self) -> bool:
+    def has_consumable_binding(self, token: str) -> bool:
+        return token in self._consumable
+
+    def consumable_shortcut(self, token: str) -> str | None:
         hold = self._entry_hold
-        return self._translation_trigger_registered and not self._stopped and not (hold and hold.opened)
+        if self._stopped or (hold and hold.opened):
+            return None
+        return self._consumable.get(token)
 
     def _start_solo(self) -> None:
         assert self._solo_shortcut_id is not None
@@ -625,10 +644,14 @@ class _HotkeyDispatcher:
                     )
                 )
         self._pressed.difference_update(stale_tokens)
+        self._native_pass_through.difference_update(stale_tokens)
         self._report_key_state()
         return stale_tokens
 
-    def on_press(self, key, injected: bool = False, *, owned_translation: bool = False) -> None:
+    def on_press(
+        self, key, injected: bool = False, *, owned_shortcut: str | None = None,
+        native_pass_through: bool = False,
+    ) -> None:
         # Windows low-level keyboard hooks identify events created through
         # SendInput (including pynput.Controller and external macro tools).
         # Synthetic input must never become a ClipAI user intent or mutate the
@@ -649,11 +672,15 @@ class _HotkeyDispatcher:
         with self._lock:
             if self._stopped:
                 return
-            preserve = _TRANSLATION_BINDING if owned_translation else frozenset()
+            if native_pass_through:
+                self._native_pass_through.add(token)
+            elif owned_shortcut is not None:
+                self._native_pass_through.discard(token)
+            preserve = _OWNED_MODIFIERS | {token} if owned_shortcut is not None else frozenset()
             stale_tokens = self._discard_stale_pressed_state(preserve)
-            if owned_translation:
+            if owned_shortcut is not None:
                 # The native hook already confirmed these modifiers at keydown.
-                self._pressed.update(("ctrl", "alt"))
+                self._pressed.update(_OWNED_MODIFIERS)
             solo = self._solo
             if solo is not None and token != RIGHT_ALT_TOKEN and not solo.chorded:
                 solo.chorded = True
@@ -746,9 +773,9 @@ class _HotkeyDispatcher:
             if self._diagnostics_enabled("hotkey_raw_events") and (token in {"ctrl", "alt", "shift"} or len(self._pressed) > 1):
                 logger.debug("[clipai] Key press token=%s raw=(%s) pressed=%s", token, _describe_key(key), sorted(self._pressed))
             for action_id, tokens in self._hotkeys:
-                if action_id in self._active:
+                if action_id in self._active or (owned_shortcut is not None and action_id != owned_shortcut):
                     continue
-                if tokens.issubset(self._pressed):
+                if tokens.isdisjoint(self._native_pass_through) and tokens.issubset(self._pressed):
                     matched = True
                     logger.debug(
                         "[clipai] Hotkey matched on press: action=%s tokens=%s pressed=%s",
@@ -822,6 +849,7 @@ class _HotkeyDispatcher:
                     sorted(self._pressed),
                 )
             self._pressed.discard(token)
+            self._native_pass_through.discard(token)
             self._release_entry_hold(token)
             for action_id, tokens in self._hotkeys:
                 if action_id not in self._active:
@@ -896,6 +924,7 @@ def register_hotkeys_with_long_press(
     inline_escape_owner: Callable[[], bool] = lambda: False,
     popup_escape_owner: Callable[[], bool] = lambda: False,
     capture_direct_origin: Callable[[str, SelectionSource | None], ShortcutDirectOrigin | None] | None = None,
+    capture_origin_shortcuts: frozenset[str] = frozenset({"translate_to_english"}),
 ):
     try:
         from pynput import keyboard
@@ -910,26 +939,30 @@ def register_hotkeys_with_long_press(
 
     def physical_key_state(token: str) -> bool | None:
         # Windows may report a suppressed key as released throughout its hold.
-        if token == "2" and event_filter.holds_translation_trigger:
+        if event_filter.holds_trigger(token):
             return True
         return windows_key_is_pressed(token)
 
     direct_origins: dict[ShortcutPressId, ShortcutDirectOrigin] = {}
     translation_sources: dict[ShortcutPressId, SelectionSource] = {}
-    owned_translation = False
+    owned_shortcut = None
     translation_source = None
 
     def on_press(key) -> None:
-        nonlocal owned_translation, translation_source
-        owned_translation, translation_source = event_filter.take_translation_press(key)
+        nonlocal owned_shortcut, translation_source
+        decision = event_filter.take_trigger_press(key)
+        owned_shortcut, translation_source = decision or (None, None)
         try:
-            dispatcher.on_press(key, owned_translation=owned_translation)
+            dispatcher.on_press(
+                key, owned_shortcut=owned_shortcut,
+                native_pass_through=decision is not None and owned_shortcut is None,
+            )
         finally:
-            owned_translation, translation_source = False, None
+            owned_shortcut, translation_source = None, None
 
     def forward(event: ShortcutInputEvent) -> None:
         if isinstance(event, ShortcutPressStarted):
-            claimed = owned_translation and event.shortcut_id == "translate_to_english"
+            claimed = owned_shortcut == event.shortcut_id and event.shortcut_id in capture_origin_shortcuts
             source = translation_source if claimed else None
             if source is not None:
                 translation_sources[event.press_id] = source
@@ -962,6 +995,7 @@ def register_hotkeys_with_long_press(
         dispatcher,
         inline_escape_owner=inline_escape_owner,
         popup_escape_owner=popup_escape_owner,
+        capture_origin_shortcuts=capture_origin_shortcuts,
     )
     listener = keyboard.Listener(
         on_press=on_press,

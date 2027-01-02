@@ -19,7 +19,7 @@ _TOKEN_VIRTUAL_KEYS = {
     # low-level hook is processing them. Query the generic and both side keys.
     "alt": (0x12, 0xA4, 0xA5),  # VK_MENU, VK_LMENU, VK_RMENU
     "altgr": (0xA5,),  # VK_RMENU
-    "top_row_2": (0x32,),
+    **{f"top_row_{digit}": (0x30 + digit,) for digit in range(10)},
     "ctrl": (0x11,),  # VK_CONTROL
     "shift": (0x10,),  # VK_SHIFT
     **{token: (vk,) for vk, token in WINDOWS_OEM_KEY_TOKENS.items()},

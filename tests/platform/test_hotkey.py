@@ -500,8 +500,15 @@ def test_registered_configurable_inline_chord_keeps_one_physical_hold(
 
 @pytest.mark.parametrize("long_press,queued", [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize("alt_first", [False, True])
+@pytest.mark.parametrize(("shortcut_id", "token", "vk"), [
+    ("translate_to_english", "2", 0x32),
+    ("open_input_popup", "w", 0x57),
+    ("shorten_content", "x", 0x58),
+    ("english_companion", "8", 0x38),
+    ("voice_draft", "grave", 0xC0),
+])
 def test_translation_consumes_exact_physical_press_through_registrar(
-    monkeypatch, long_press, queued, alt_first,
+    monkeypatch, long_press, queued, alt_first, shortcut_id, token, vk,
 ):
     from ClipAI.core.models import ExternalWindowRef, SelectionSource
 
@@ -536,7 +543,7 @@ def test_translation_consumes_exact_physical_press_through_registrar(
         def drain(self):
             for _, message, vk in self.pending:
                 handler = self.press if message in (0x100, 0x104) else self.release
-                handler(FakeKey(char="2", vk=vk))
+                handler(FakeKey(char=token, vk=vk))
             self.pending.clear()
 
     listeners, events, menu_masks = [], [], []
@@ -552,7 +559,8 @@ def test_translation_consumes_exact_physical_press_through_registrar(
     monkeypatch.setattr(module, "_HotkeyDispatcher", lambda *args, **kwargs: dispatcher_class(
         *args, **kwargs, timer_factory=FakeTimer,
     ))
-    hotkeys = {"translate_to_english": {"hotkey": "ctrl+alt+2"}}
+    hotkeys = {shortcut_id: {"hotkey": f"ctrl+alt+{token}"}}
+    expected_source = source if shortcut_id == "translate_to_english" else None
     frozen = ShortcutDirectOrigin(source)
     captures = []
 
@@ -572,12 +580,12 @@ def test_translation_consumes_exact_physical_press_through_registrar(
         modifiers = [(0xA3, "ctrl_r"), (0xA4, "alt_l")]
         if alt_first:
             modifiers.reverse()
-        for vk, name in modifiers:
-            assert native(0x100, vk) is True
+        for modifier_vk, name in modifiers:
+            assert native(0x100, modifier_vk) is True
             if not queued:
                 listener.press(FakeKey(name=name))
         with pytest.raises(Suppressed):
-            native(0x104, 0x32)
+            native(0x104, vk)
         assert menu_masks == ["mask"]
         if not queued:
             listener.drain()
@@ -592,31 +600,31 @@ def test_translation_consumes_exact_physical_press_through_registrar(
             for _, name in modifiers:
                 listener.press(FakeKey(name=name))
             listener.drain()
-        for vk, name in modifiers:
-            assert native(0x105, vk) is True
+        for modifier_vk, name in modifiers:
+            assert native(0x105, modifier_vk) is True
             listener.release(FakeKey(name=name))
         with pytest.raises(Suppressed):
-            native(0x100, 0x32)
+            native(0x100, vk)
         assert not listener.pending
         with pytest.raises(Suppressed):
-            native(0x101, 0x32)
+            native(0x101, vk)
         listener.drain()
         assert menu_masks == ["mask"]
         starts = [event for event in events if isinstance(event, ShortcutPressStarted)]
         assert len(starts) == 1
-        assert captures == [("translate_to_english", source)]
+        assert captures == [(shortcut_id, expected_source)]
         assert [event for event in events if isinstance(event, ShortcutPressInvoked)] == [
-            ShortcutPressInvoked(starts[0].press_id, "translate_to_english", "long" if long_press else "short",
-                                 editor_source=source, direct_origin=frozen)
+            ShortcutPressInvoked(starts[0].press_id, shortcut_id, "long" if long_press else "short",
+                                 editor_source=expected_source, direct_origin=frozen)
         ]
         assert [event for event in events if isinstance(event, ShortcutPressEnded)] == [
-            ShortcutPressEnded(starts[0].press_id, "translate_to_english", "released")
+            ShortcutPressEnded(starts[0].press_id, shortcut_id, "released")
         ]
     finally:
         handle.stop()
     physical.update(ctrl=True, alt=True)
-    assert native(0x104, 0x32) is True
-    assert native(0x105, 0x32) is True
+    assert native(0x104, vk) is True
+    assert native(0x105, vk) is True
 
 
 @pytest.mark.parametrize("reason", [
@@ -645,7 +653,7 @@ def test_translation_leaves_unowned_events_with_windows(reason):
     if reason == "injected":
         data.flags = 0x10
         assert hook(0x104, data) is False
-        assert not hook.holds_translation_trigger
+        assert not hook.holds_trigger("2")
         return
     if reason == "held_before_chord":
         physical["ctrl"] = False
@@ -654,3 +662,19 @@ def test_translation_leaves_unowned_events_with_windows(reason):
     if reason != "unpaired_release":
         assert hook(0x104, data) is True
     assert hook(0x105, data) is True
+
+def test_native_passthrough_cannot_trigger_on_late_modifiers():
+    events = []
+    dispatcher = create_hotkey_dispatcher(
+        {"popup": {"hotkey": "ctrl+alt+w"}}, events.append,
+        modifier_mode="ctrl_alt", timer_factory=FakeTimer,
+    )
+    key = FakeKey(char="w", vk=0x57)
+    dispatcher.on_press(key, native_pass_through=True)
+    dispatcher.on_press(FakeKey(name="ctrl_l"))
+    dispatcher.on_press(FakeKey(name="alt_l"))
+    dispatcher.on_release(key)
+    assert not any(isinstance(event, ShortcutPressStarted) for event in events)
+    dispatcher.on_press(key, owned_shortcut="popup")
+    dispatcher.on_release(key)
+    assert len([event for event in events if isinstance(event, ShortcutPressInvoked)]) == 1
