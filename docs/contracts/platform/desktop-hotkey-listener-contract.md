@@ -185,3 +185,22 @@ This is a heuristic for Notepad KeyTips. It never activates a window or sends a
 global Escape. A different source, changed native selection bounds during the
 wait, cancellation or timeout stops dispatch. Normal selection and paste
 validation still apply after focus returns.
+
+## UI Automation selection replacement
+
+The direct-output preference also permits a single-line selection replacement
+through the shared Windows Ctrl+V transaction when native capture is
+unavailable. The bounded UIA worker must find an explicitly writable Edit
+in the original focused window, reject protected controls, and prove a
+single selected range in a bounded single-line document. At dispatch it
+must find the same control, range, selected text and document fingerprint.
+There is no focus repair in this route. The paste operation stages only
+plain text with its ownership marker, rechecks the external visit and
+clipboard sequence, and sends only Ctrl+V. It cannot report confirmed
+delivery or guarantee the receiving editor's Undo behavior.
+
+This adapter admits selection replacement only. Multiline, unsupported
+or read-only fields and unresolved evidence fall back to preview. OCR
+insertion still requires the verified native caret. Existing native and
+Word policies remain in place. Testing the shortcut with a disposable
+draft is sufficient to exercise this route; no PID or fixture flag is needed.
