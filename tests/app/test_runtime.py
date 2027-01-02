@@ -3936,7 +3936,7 @@ def test_panel_question_on_existing_result_preserves_workflow_and_source_identit
 
 
 @pytest.mark.parametrize("case", [
-    "direct", "uia_fixture", "notepad", "other_editor", "native_unconfirmed", "needs_review", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
+    "direct", "uia_fixture", "uia_line", "uia_browser_panel", "notepad", "other_editor", "native_unconfirmed", "needs_review", "unverified", "other_window", "changed", "clipboard", "risk", "mismatch", "filtered",
     "paragraph", "internal_break",
     "disabled", "long", "menu", "cancel", "failed", "empty", "truncated", "repeat", "late", "provider_error",
     "panel_once", "panel_switched", "panel_handoff_failed",
@@ -3956,7 +3956,7 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
     from ClipAI.services.result_processor import ResultProcessor
 
     bundle = load_config_bundle()
-    panel = case.startswith("panel_")
+    panel = case.startswith("panel_") or case == "uia_browser_panel"
     prefs = UserPreferencesCoordinator(GuidanceStore(UserPreferences(english_direct_paste=case != "disabled" and not panel)))
     notifier = Notifier()
     runtime, view, supervisor, outputs, _ = make_runtime(
@@ -3967,8 +3967,8 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         app = "Notepad"
     if panel:
         app = "Notepad"
-    if case == "uia_fixture":
-        app = "SyntheticEditor"
+    if case in {"uia_fixture", "uia_line", "uia_browser_panel"}:
+        app = {"uia_fixture": "SyntheticEditor", "uia_line": "LINE", "uia_browser_panel": "Browser"}[case]
     target = PasteTarget("hwnd:20", 20, app, "", 2, external_focus_epoch=2)
     runtime.enqueue(ExternalForegroundChanged(target))
     source = SelectionSource(target.external_ref, "hwnd:21")
@@ -3977,10 +3977,13 @@ def test_english_direct_shortcut_pipeline(monkeypatch, case):
         phrase = "今天早上很高興見到你。"
     if case in {"paragraph", "internal_break"}:
         phrase = "早安。\r" if case == "paragraph" else "早\r安。"
+    if case in {"uia_line", "uia_browser_panel"}:
+        phrase = "synthetic morning greeting"
     proof = DirectSelection(
         source, "test", "doc", 3, 3 + len(phrase), phrase, app.casefold(),
-        document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor", "paragraph", "internal_break"} else b"",
-        method="uia_fixture" if case == "uia_fixture" else ("word_range" if app == "WINWORD" else "native_edit"),
+        document_fingerprint=b"verified-digest" if case in {"notepad", "other_editor", "paragraph", "internal_break", "uia_line", "uia_browser_panel"} else b"",
+        method=("uia_selection" if case in {"uia_line", "uia_browser_panel"} else
+                "uia_fixture" if case == "uia_fixture" else ("word_range" if app == "WINWORD" else "native_edit")),
     )
     capture = Mock(return_value=(
         SelectionCaptureOutcome(status="none") if case == "clipboard"

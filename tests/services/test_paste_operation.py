@@ -584,3 +584,49 @@ def test_direct_edit_capability_is_shared_by_both_inputs(entry, action_id, press
     )
     assert bool(intent.preview_reason(step, target)) is not accepted
     assert intent.preview_reason(step, replace(target, external_focus_epoch=100))
+
+@pytest.mark.parametrize("case", ["ok", "external", "focus"])
+def test_shared_uia_transaction_stages_plain_text_and_restores_conditionally(case):
+    from dataclasses import replace
+    from ClipAI.core.models import DirectSelection, SelectionSource, WorkflowOrigin
+
+    class PlainClipboard(Clipboard):
+        def stage_guarded_text(self, text, *, plain_text_only=False):
+            assert plain_text_only
+            snapshot = self.snapshot()
+            self.write_transient_text(text)
+            return snapshot, self.sequence
+
+    clipboard = PlainClipboard()
+    source = SelectionSource(TARGET.external_ref, "hwnd:11")
+    proof = DirectSelection(source, "uia", "control", 0, 6, "sample", "notepad", b"proof", "uia_selection")
+    target = replace(TARGET, direct_selection=proof)
+    visited = True
+    calls, outcomes = [], []
+    normal_dispatcher = Dispatcher()
+
+    def guarded_dispatch(bound, request, cancellation, owns):
+        nonlocal visited
+        assert clipboard.value == request.text and bound == proof
+        if case == "external":
+            clipboard.write_text("new copy")
+        if case == "focus":
+            visited = False
+        if not owns():
+            raise PasteFailure("target_changed", "Selection or clipboard changed")
+        calls.append(request.text)
+        return PasteDispatchReceipt("dispatched_unconfirmed")
+
+    coordinator = PasteOperationCoordinator(
+        clipboard_transactions=ClipboardTransactionCoordinator(clipboard),
+        dispatcher=normal_dispatcher, completion_sink=outcomes.append,
+        direct_target_is_current=lambda _: visited,
+        uia_selection_dispatch=guarded_dispatch,
+    )
+    request = PasteRequest("op", "workflow", "arbitrary wording", target, WorkflowOrigin("workflow", "step"))
+    assert coordinator.admit(request)
+    coordinator.execute(request.operation_id)
+    assert calls == (["arbitrary wording"] if case == "ok" else [])
+    assert normal_dispatcher.calls == 0
+    assert clipboard.value == ("new copy" if case == "external" else "original")
+    assert outcomes[0].outcome.delivery == ("dispatched_unconfirmed" if case == "ok" else "not_dispatched")

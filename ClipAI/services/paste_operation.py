@@ -27,6 +27,7 @@ class PasteOperationCoordinator:
         dispatcher: TargetedPasteOutput,
         completion_sink: Callable[[PasteOperationCompleted], None],
         direct_target_is_current: Callable[[PasteTarget], bool] | None = None,
+        uia_selection_dispatch: Callable[[DirectSelection, PasteRequest, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
         uia_fixture_dispatch: Callable[[DirectSelection, PasteRequest, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
         native_edit_dispatch: Callable[[DirectSelection, str, CancellationToken], PasteDispatchReceipt] | None = None,
         word_dispatch: Callable[[DirectSelection, CancellationToken, Callable[[], bool]], PasteDispatchReceipt] | None = None,
@@ -36,6 +37,7 @@ class PasteOperationCoordinator:
         self._word_dispatch = word_dispatch
         self._native_edit_dispatch = native_edit_dispatch
         self._uia_fixture_dispatch = uia_fixture_dispatch
+        self._uia_selection_dispatch = uia_selection_dispatch
         self._direct_target_is_current = direct_target_is_current
         self._completion_sink = completion_sink
         self._active: _ActivePaste | None = None
@@ -122,6 +124,19 @@ class PasteOperationCoordinator:
                         transaction = TemporaryTextResult(value=receipt)
                     except (CancelledError, PasteFailure) as error:
                         transaction = TemporaryTextResult(error=error)
+                elif proof.method == "uia_selection" and self._uia_selection_dispatch is not None:
+                    dispatch = self._uia_selection_dispatch
+                    transaction = self._clipboard_transactions.use_temporary_text(
+                        request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,
+                        guarded_work=lambda owns: dispatch(
+                            proof, request, active.cancellation,
+                            lambda: (
+                                (self._direct_target_is_current is None or self._direct_target_is_current(request.target))
+                                and owns()
+                            ),
+                        ),
+                        plain_text_only=True,
+                    )
                 elif proof.method == "uia_fixture" and self._uia_fixture_dispatch is not None:
                     transaction = self._clipboard_transactions.use_temporary_text(
                         request.operation_id, request.text, lambda: self._dispatch(active), active.cancellation,

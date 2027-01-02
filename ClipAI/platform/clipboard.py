@@ -103,10 +103,11 @@ class SystemClipboard:
             _marked_transient_text(text), expected_sequence=expected_sequence, verify_commit=True,
         )
 
-    def stage_guarded_text(self, text: str) -> tuple[WindowsClipboardSnapshot, int]:
+    def stage_guarded_text(self, text: str, *, plain_text_only: bool = False) -> tuple[WindowsClipboardSnapshot, int]:
         original: list[WindowsClipboardSnapshot] = []
         sequence = _replace_sequence(
-            _marked_transient_text(text), expected_sequence=None, verify_commit=True,
+            (_marked_transient_text(text, plain_text_only=True) if plain_text_only else _marked_transient_text(text)),
+            expected_sequence=None, verify_commit=True,
             capture_original=original.append,
         )
         return original[0], sequence
@@ -160,8 +161,10 @@ def _snapshot_open_clipboard(user32, kernel32) -> tuple[WindowsClipboardSnapshot
     return WindowsClipboardSnapshot(tuple(formats)), sequence
 
 
-def _marked_transient_text(text: str) -> WindowsClipboardSnapshot:
+def _marked_transient_text(text: str, *, plain_text_only: bool = False) -> WindowsClipboardSnapshot:
     snapshot = _transient_text_snapshot(text)
+    if plain_text_only:
+        snapshot = WindowsClipboardSnapshot((snapshot.formats[0], *snapshot.formats[2:]))
     marker_format = int(ctypes.windll.user32.RegisterClipboardFormatW("ClipAI Transient Paste Transaction"))
     if not marker_format:
         raise ctypes.WinError()

@@ -118,16 +118,16 @@ class WindowsSelectionProbe:
     def source_is_current(self, source: SelectionSource) -> bool:
         return capture_windows_source(source.window) == source
 
-    def probe(self, source: SelectionSource, cancellation: CancellationToken | None) -> SelectionCaptureOutcome:
+    def probe(self, source: SelectionSource, cancellation: CancellationToken | None, *, replacement: bool = False) -> SelectionCaptureOutcome:
         if self._stopped.is_set() or (cancellation is not None and cancellation.is_cancelled):
             return SelectionCaptureOutcome(status="cancelled", strategy="uia")
         try:
             if self._owned_lock.acquire(blocking=False):
                 try:
-                    return self._probe_owned(source, cancellation)
+                    return self._probe_owned(source, cancellation, replacement)
                 finally:
                     self._owned_lock.release()
-            return self._probe_overflow(source, cancellation)
+            return self._probe_overflow(source, cancellation, replacement)
         finally:
             self._replenish_standby()
 
@@ -135,6 +135,7 @@ class WindowsSelectionProbe:
         self,
         source: SelectionSource,
         cancellation: CancellationToken | None,
+        replacement: bool = False,
     ) -> SelectionCaptureOutcome:
         source_key = (source.window.window_token, source.window.process_id)
         if self._owned_source != source_key:
@@ -151,7 +152,7 @@ class WindowsSelectionProbe:
                 return SelectionCaptureOutcome(reason="uia_unavailable", strategy="uia")
 
         outcome, healthy = self._owned_worker.request(
-            _request_payload(source), cancellation, self._timeout_sec,
+            _request_payload(source, replacement), cancellation, self._timeout_sec,
         )
         self._owned_requests += 1
         if not healthy or self._owned_requests >= self._max_requests_per_worker:
@@ -162,12 +163,13 @@ class WindowsSelectionProbe:
         self,
         source: SelectionSource,
         cancellation: CancellationToken | None,
+        replacement: bool = False,
     ) -> SelectionCaptureOutcome:
         worker = None
         try:
             worker = self._start_worker()
             outcome, _healthy = worker.request(
-                _request_payload(source), cancellation, self._timeout_sec,
+                _request_payload(source, replacement), cancellation, self._timeout_sec,
             )
             return outcome
         except Exception:
@@ -218,12 +220,13 @@ class WindowsSelectionProbe:
             raise RuntimeError("Selection worker cleanup could not confirm process exit")
 
 
-def _request_payload(source: SelectionSource) -> str:
+def _request_payload(source: SelectionSource, replacement: bool = False) -> str:
     return json.dumps({
             "window_token": source.window.window_token,
             "process_id": source.window.process_id,
             "observation_sequence": source.window.observation_sequence,
             "focus_token": source.focus_token,
+            **({"replacement": True} if replacement else {}),
         })
 
 
@@ -319,7 +322,14 @@ class _WorkerProcess:
             for capability in ("selection_detected", "copy_selection_only", "focus_restored"):
                 if capability in payload and type(payload[capability]) is not bool:
                     return SelectionCaptureOutcome(reason="uia_invalid_result", strategy="uia"), False
+            identity = payload.get("replacement_identity", "")
+            offset = payload.get("replacement_offset", 0)
+            digest = payload.get("replacement_digest", "")
+            if (not isinstance(identity, str) or type(offset) is not int or offset < 0
+                    or not isinstance(digest, str)):
+                return SelectionCaptureOutcome(reason="uia_invalid_result", strategy="uia"), False
             outcome = SelectionCaptureOutcome(
+                replacement_identity=identity, replacement_offset=offset, replacement_digest=digest,
                 text=payload.get("text", ""), status=status,
                 reason=payload.get("reason", ""), strategy="uia",
                 selection_detected=payload.get("selection_detected", False),

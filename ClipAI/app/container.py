@@ -19,6 +19,7 @@ from ClipAI.app.runtime import AppRuntime
 from ClipAI.app.runtime_activity import RuntimeActivityTracker
 from ClipAI.core.models import DirectSelection, SelectionSource
 from ClipAI.platform.native_edit_paste import NativeEditPaste
+from ClipAI.platform.uia_selection_paste import UiaSelectionPaste
 from ClipAI.platform.window_focus import process_executable_name
 from ClipAI.platform.word_paste import VERIFIED_WORD_BUILDS, WordRangePaste
 from ClipAI.app.runtime_outputs import ResultOutputRuntimeModule
@@ -273,6 +274,7 @@ def build_runtime(
     word = WordRangePaste(VERIFIED_WORD_BUILDS)
     native_edit = NativeEditPaste()
     keyboard_output = SystemKeyboardOutput()
+    uia_edit = UiaSelectionPaste(selection_probe, keyboard_output)
     fixture_pid = os.environ.get("CLIPAI_TEST_UNDO_EDITOR_PID", "")
     from ClipAI.platform import uia_fixture_paste
     fixture = None
@@ -291,7 +293,9 @@ def build_runtime(
             return native_edit.capture(source)
         except PasteFailure:
             if fixture is None:
-                raise
+                if native_edit.is_native_control(source):
+                    raise
+                return uia_edit.capture(source)
             if source.window.process_id != fixture.pid:
                 uia_fixture_paste.trial_trace("configured_pid_does_not_match_source")
                 raise
@@ -311,6 +315,7 @@ def build_runtime(
         clipboard_transactions=clipboard_transactions,
         dispatcher=keyboard_output,
         uia_fixture_dispatch=fixture.dispatch if fixture is not None else None,
+        uia_selection_dispatch=uia_edit.dispatch,
         completion_sink=enqueue,
     )
     paste_targets = PasteTargetCoordinator(view)

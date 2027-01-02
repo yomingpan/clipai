@@ -30,7 +30,7 @@ class EnglishPasteIntent:
 
     def captured_native_input(self) -> InputDocument | None:
         proof = self.target.direct_selection if self.target else None
-        if proof is None or proof.method != "native_edit" or not proof.document_fingerprint or not proof.text.strip():
+        if proof is None or proof.method not in {"native_edit", "uia_selection"} or not proof.document_fingerprint or not proof.text.strip():
             return None
         text = proof.text.replace("\r\n", "\n").replace("\r", "\n")
         return InputDocument(text, "selection")
@@ -72,13 +72,17 @@ class EnglishPasteIntent:
             if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
                 return "無法核對完整辨識文字，已改為預覽。"
             return ""
-        if proof and (proof.method == "native_edit"
+        if proof and (proof.method in {"native_edit", "uia_selection"}
                       or (proof.method == "uia_fixture" and self.action == ENGLISH_TRANSLATION)):
             source = proof.text.replace("\r\n", "\n").replace("\r", "\n")
             if source != step.input_text.replace("\r\n", "\n").replace("\r", "\n"):
                 return "原選文已改變，已改為預覽。"
             if not step.provider_text_unchanged or step.output_profile != "plain_text" or not step.result_text.strip():
                 return "無法核對完整純文字譯文，已改為預覽。"
+            if proof.method == "uia_selection" and (
+                not step.result_text.isprintable() or len(step.result_text) > 4096
+            ):
+                return "無法確認此欄位可安全接收多行或特殊文字，已改為預覽。"
             replacement = self.replacement_text(step)
             if (self.action == ENGLISH_TRANSLATION and (replacement.count("\n") != source.count("\n")
                     or replacement.rstrip("\n").count("\n") != source.rstrip("\n").count("\n"))):
@@ -134,7 +138,7 @@ def direct_selection_supports_action(action: EntryActionRef, proof: DirectSelect
         )
     if not proof.text or proof.start >= proof.end:
         return False
-    if proof.method == "native_edit":
+    if proof.method in {"native_edit", "uia_selection"}:
         return True
     return action == ENGLISH_TRANSLATION and proof.method in {"word_range", "uia_fixture"}
 
@@ -161,7 +165,7 @@ def bind_english_paste(
         return EnglishPasteIntent(step_id, None, preparation.reason)
     proof = preparation.selection
     if proof is None:
-        reason = UNVERIFIED if app == "winword" else "無法確認原欄位支援可復原的文字替換，已改為預覽。"
+        reason = UNVERIFIED if app == "winword" else "無法確認原欄位可編輯且保有原選取範圍，已改為預覽。"
         return EnglishPasteIntent(step_id, None, reason)
     if not direct_selection_supports_action(action, proof):
         if action in OCR_INSERTION_ACTIONS:

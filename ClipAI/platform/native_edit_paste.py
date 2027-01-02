@@ -65,6 +65,11 @@ def _editor(source: SelectionSource) -> tuple[int, str, str]:
 
 
 class NativeEditPaste:
+    @staticmethod
+    def is_native_control(source: SelectionSource) -> bool:
+        hwnd = int(source.focus_token.removeprefix("hwnd:"), 16)
+        return _class(hwnd).casefold() in _EDITOR_CLASSES
+
     def capture(self, source: SelectionSource) -> DirectSelection:
         proof, _ = self._capture_document(source)
         return proof

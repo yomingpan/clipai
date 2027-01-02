@@ -964,6 +964,9 @@ class SelectionCaptureOutcome:
     copy_selection_only: bool = False
     # A verified adapter restored focus only inside the bound top-level source.
     focus_restored: bool = False
+    replacement_identity: str = field(default="", repr=False)
+    replacement_offset: int = 0
+    replacement_digest: str = field(default="", repr=False)
 
     @property
     def classification(self) -> SelectionOutcomeClass:
@@ -1076,7 +1079,7 @@ class DirectSelection:
     text: str = field(repr=False)
     application: str
     document_fingerprint: bytes = field(default=b"", repr=False)
-    method: Literal["word_range", "native_edit", "uia_fixture"] = "word_range"
+    method: Literal["word_range", "native_edit", "uia_fixture", "uia_selection"] = "word_range"
     includes_terminal_mark: bool = False
 
 

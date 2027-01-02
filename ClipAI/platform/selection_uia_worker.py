@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+import hashlib
 import json
 import sys
 import time
@@ -265,6 +266,77 @@ def read_selection(source: SelectionSource) -> NativeSelectionResult:
         return _unknown("uia_provider_failed", reusable=False)
 
 
+def read_replacement(source: SelectionSource) -> NativeSelectionResult:
+    """Bind a writable single-line Edit to one stable selection, without repairing focus."""
+    if capture_windows_source(source.window) != source:
+        return _unknown("source_changed")
+    try:
+        _preload_uia()
+        from System.Windows.Automation import AutomationElement, ControlType, TextPattern, TreeWalker, ValuePattern
+        from System.Windows.Automation.Text import TextPatternRangeEndpoint as Endpoint
+
+        focused = AutomationElement.FocusedElement
+        current = focused.Current
+        if (current.ProcessId != source.window.process_id or not current.HasKeyboardFocus
+                or not current.IsEnabled or current.ControlType != ControlType.Edit):
+            return _unknown("uia_protected_or_unavailable")
+        path = _ancestry(focused, TreeWalker.RawViewWalker, int(source.window.window_token[5:], 16))
+        if not path or any(
+            node.Current.IsPassword or is_sensitive_control_label(str(node.Current.Name))
+            or is_sensitive_control_label(str(node.Current.AutomationId)) for node in path
+        ):
+            return _unknown("uia_protected_or_unavailable")
+        pattern = focused.GetCurrentPattern(TextPattern.Pattern)
+        ranges = pattern.GetSelection()
+        if ranges is None or len(ranges) != 1:
+            return _unknown("uia_no_ranges")
+        selection = ranges[0].Clone()
+        writable = selection.GetAttributeValue(TextPattern.IsReadOnlyAttribute)
+        if writable is not False:
+            if not focused.GetCurrentPropertyValue(AutomationElement.IsValuePatternAvailableProperty):
+                return _unknown("uia_protected_or_unavailable")
+            if focused.GetCurrentPattern(ValuePattern.Pattern).Current.IsReadOnly is not False:
+                return _unknown("uia_protected_or_unavailable")
+            # Explicit read-only or a mixed range always overrides the fallback.
+            if writable is not AutomationElement.NotSupported and not writable.Equals(AutomationElement.NotSupported):
+                return _unknown("uia_protected_or_unavailable")
+        document = pattern.DocumentRange
+        if (selection.CompareEndpoints(Endpoint.Start, document, Endpoint.Start) < 0
+                or selection.CompareEndpoints(Endpoint.End, document, Endpoint.End) > 0):
+            return _unknown("uia_source_mismatch")
+        prefix = document.Clone()
+        prefix.MoveEndpointByRange(Endpoint.End, selection, Endpoint.Start)
+        limit = 4097
+        whole = str(document.GetText(limit))
+        leading = str(prefix.GetText(limit))
+        text = str(selection.GetText(limit))
+        if not replacement_snapshot_valid(whole, leading, text):
+            return _unknown("uia_unsupported")
+        identity = tuple(focused.GetRuntimeId())
+        latest = pattern.GetSelection()
+        if (not identity or latest is None or len(latest) != 1 or not selection.Compare(latest[0])
+                or str(latest[0].GetText(limit)) != text
+                or str(pattern.DocumentRange.GetText(limit)) != whole
+                or tuple(AutomationElement.FocusedElement.GetRuntimeId()) != identity
+                or capture_windows_source(source.window) != source):
+            return _unknown("uia_selection_changed")
+        return NativeSelectionResult(SelectionCaptureOutcome(
+            text, "selected", strategy="uia", selection_detected=True,
+            replacement_identity=repr(identity),
+            replacement_offset=len(leading.encode("utf-16-le")) // 2,
+            replacement_digest=hashlib.sha256(whole.encode("utf-16-le")).hexdigest(),
+        ))
+    except Exception:
+        return _unknown("uia_provider_failed", reusable=False)
+
+
+def replacement_snapshot_valid(document: str, prefix: str, selected: str) -> bool:
+    return (
+        0 < len(document) <= 4096 and bool(selected.strip())
+        and document.isprintable() and document.startswith(prefix + selected)
+    )
+
+
 def main() -> None:
     cast(TextIOWrapper, sys.stdin).reconfigure(encoding="utf-8")
     cast(TextIOWrapper, sys.stdout).reconfigure(encoding="utf-8")
@@ -282,7 +354,7 @@ def main() -> None:
                 ExternalWindowRef(payload["window_token"], payload["process_id"], payload["observation_sequence"]),
                 payload["focus_token"],
             )
-            outcome = read_selection(source)
+            outcome = read_replacement(source) if payload.get("replacement") is True else read_selection(source)
         except Exception:
             outcome = _unknown("uia_invalid_request", reusable=False)
         sys.stdout.write(json.dumps(worker_response(outcome), ensure_ascii=True) + "\n")

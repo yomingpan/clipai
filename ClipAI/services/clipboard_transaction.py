@@ -44,6 +44,7 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
         cancellation: CancellationToken | None = None,
         *,
         guarded_work: Callable[[Callable[[], bool]], ResultT] | None = None,
+        plain_text_only: bool = False,
     ) -> TemporaryTextResult[ResultT]:
         """Run work while transient text is owned, preserving lifecycle truth."""
 
@@ -57,13 +58,16 @@ class ClipboardTransactionCoordinator(Generic[SnapshotT]):
             atomic_stage = getattr(self._clipboard, "stage_guarded_text", None) if guarded_work is not None else None
             if atomic_stage is not None:
                 try:
-                    original, owned_sequence = atomic_stage(text)
+                    original, owned_sequence = (atomic_stage(text, plain_text_only=True)
+                                                if plain_text_only else atomic_stage(text))
                     if not owned_sequence:
                         return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "Clipboard ownership changed at commit."))
                 except Exception as exc:
                     logger.warning("Clipboard guarded stage failed: %s", type(exc).__name__)
                     return TemporaryTextResult(error=_clipboard_failure(exc))
             if atomic_stage is None:
+                if plain_text_only:
+                    return TemporaryTextResult(error=PasteFailure("clipboard_unavailable", "Plain text staging is unavailable."))
                 try:
                     paired_snapshot = getattr(self._clipboard, "snapshot_with_sequence", None)
                     if guarded_work is not None and paired_snapshot is not None:
